@@ -1,0 +1,373 @@
+//! TOML (`+++`) and YAML (`---`) frontmatter parser for `ssg`.
+
+import std.strings
+
+enum FmKind {
+	None
+	Yaml
+	Toml
+}
+
+struct LineSpan {
+	start: I64
+	end: I64
+	next: I64
+}
+
+fun ReadLineSpan(bs: Slice[U8], pos: I64) -> LineSpan {
+	let n = bs.Len()
+	var end = pos
+	for end < n && bs[end] != b'\n' {
+		end += 1
+	}
+	let next = if end < n { end + 1 } else { n }
+	var trimEnd = end
+	if trimEnd > pos && bs[trimEnd - 1] == b'\r' {
+		trimEnd -= 1
+	}
+	LineSpan{ start: pos; end: trimEnd; next: next }
+}
+
+fun SliceToStr(bs: Slice[U8], start: I64, end: I64) -> String {
+	if end <= start { return "" }
+	String.FromBytes(bs[start..end])
+}
+
+fun IsBlank(s: String) -> Bool {
+	s.Trim().Len() == 0
+}
+
+fun UnescapeDoubleQuoted(s: String) -> String ! SsgError {
+	let bs = s.Bytes()
+	var out = List[U8].WithCapacity(bs.Len())
+	var i: I64 = 0
+	for i < bs.Len() {
+		let b = bs[i]
+		if b == 0 {
+			return .Err(SsgError.New(.InvalidFrontmatter, "NUL byte in frontmatter string"))
+		}
+		if b == b'\\' {
+			i += 1
+			if i >= bs.Len() {
+				return .Err(SsgError.New(.InvalidFrontmatter, "trailing backslash in quoted string"))
+			}
+			let esc = bs[i]
+			if esc == b'"' {
+				out.Push(b'"')
+			} else if esc == b'\\' {
+				out.Push(b'\\')
+			} else if esc == b'n' {
+				out.Push(b'\n')
+			} else if esc == b'r' {
+				out.Push(b'\r')
+			} else if esc == b't' {
+				out.Push(b'\t')
+			} else {
+				return .Err(SsgError.New(.InvalidFrontmatter, "unsupported escape sequence in frontmatter"))
+			}
+		} else {
+			out.Push(b)
+		}
+		i += 1
+	}
+	.Ok(String.FromBytes(out.AsSlice()))
+}
+
+fun ParseQuotedOrBare(raw: String, strictToml: Bool) -> String ! SsgError {
+	let t = raw.Trim()
+	if t.Len() == 0 { return .Ok("") }
+	let bs = t.Bytes()
+	for b in bs {
+		if b == 0 {
+			return .Err(SsgError.New(.InvalidFrontmatter, "NUL byte in frontmatter value"))
+		}
+	}
+	let first = bs[0]
+	if first == b'"' {
+		if bs.Len() < 2 || bs[bs.Len() - 1] != b'"' {
+			return .Err(SsgError.New(.InvalidFrontmatter, "unclosed double-quoted string"))
+		}
+		// Ensure closing quote is not escaped.
+		var backslashes: I64 = 0
+		var j = bs.Len() - 2
+		for j >= 1 && bs[j] == b'\\' {
+			backslashes += 1
+			j -= 1
+		}
+		if backslashes % 2 == 1 {
+			return .Err(SsgError.New(.InvalidFrontmatter, "unclosed double-quoted string"))
+		}
+		return UnescapeDoubleQuoted(SliceToStr(bs, 1, bs.Len() - 1))
+	}
+	if first == b'\'' {
+		if bs.Len() < 2 || bs[bs.Len() - 1] != b'\'' {
+			return .Err(SsgError.New(.InvalidFrontmatter, "unclosed single-quoted string"))
+		}
+		let inner = SliceToStr(bs, 1, bs.Len() - 1)
+		if !strictToml { return .Ok(inner.Replace("''", "'")) }
+		return .Ok(inner)
+	}
+	if strictToml {
+		return .Err(SsgError.New(.InvalidFrontmatter, "TOML string value must be quoted: " + t))
+	}
+	.Ok(t)
+}
+
+fun ParseInlineArray(raw: String, strictToml: Bool) -> List[String] ! SsgError {
+	let t = raw.Trim()
+	let bs = t.Bytes()
+	if bs.Len() < 2 || bs[0] != b'[' || bs[bs.Len() - 1] != b']' {
+		return .Err(SsgError.New(.InvalidFrontmatter, "unclosed array in frontmatter"))
+	}
+	let inner = SliceToStr(bs, 1, bs.Len() - 1).Trim()
+	var items: List[String] = []
+	if inner.Len() == 0 { return .Ok(items) }
+	let ibs = inner.Bytes()
+	var i: I64 = 0
+	var start: I64 = 0
+	var quote: U8 = 0
+	var escaped = false
+	for i < ibs.Len() {
+		let b = ibs[i]
+		if quote != 0 {
+			if escaped {
+				escaped = false
+			} else if quote == b'"' && b == b'\\' {
+				escaped = true
+			} else if b == quote {
+				quote = 0
+			}
+		} else {
+			if b == b'"' || b == b'\'' {
+				quote = b
+			} else if b == b',' {
+				let elem = SliceToStr(ibs, start, i).Trim()
+				if elem.Len() > 0 {
+					let v = try ParseQuotedOrBare(elem, strictToml)
+					items.Push(v)
+				}
+				start = i + 1
+			}
+		}
+		i += 1
+	}
+	if quote != 0 {
+		return .Err(SsgError.New(.InvalidFrontmatter, "unclosed quote inside frontmatter array"))
+	}
+	let tail = SliceToStr(ibs, start, ibs.Len()).Trim()
+	if tail.Len() > 0 {
+		let v = try ParseQuotedOrBare(tail, strictToml)
+		items.Push(v)
+	}
+	.Ok(items)
+}
+
+fun ApplyField(var meta: PageMeta, key: String, val: String) {
+	if key == "title" {
+		meta.title = val
+	} else if key == "slug" {
+		meta.slug = val
+	} else if key == "date" {
+		meta.date = val
+	} else if key == "summary" {
+		meta.summary = val
+	} else if key == "description" {
+		if meta.summary.Len() == 0 {
+			meta.summary = val
+		}
+	}
+}
+
+fun StripInlineComment(raw: String) -> String {
+	let bs = raw.Bytes()
+	var i: I64 = 0
+	var quote: U8 = 0
+	var escaped = false
+	for i < bs.Len() {
+		let b = bs[i]
+		if quote != 0 {
+			if escaped {
+				escaped = false
+			} else if quote == b'"' && b == b'\\' {
+				escaped = true
+			} else if b == quote {
+				quote = 0
+			}
+		} else {
+			if b == b'"' || b == b'\'' {
+				quote = b
+			} else if b == b'#' {
+				if i == 0 || bs[i - 1] == b' ' || bs[i - 1] == b'\t' {
+					return SliceToStr(bs, 0, i).Trim()
+				}
+			}
+		}
+		i += 1
+	}
+	raw.Trim()
+}
+
+fun ParseYamlBlock(fmText: String) -> PageMeta ! SsgError {
+	var meta = PageMeta{ title: ""; slug: "" }
+	let bs = fmText.Bytes()
+	var pos: I64 = 0
+	var inTags = false
+	for pos < bs.Len() {
+		let span = ReadLineSpan(bs, pos)
+		pos = span.next
+		let line = SliceToStr(bs, span.start, span.end)
+		let trimmed = line.Trim()
+		if trimmed.Len() == 0 || trimmed.StartsWith("#") { continue }
+		if inTags && trimmed.StartsWith("- ") {
+			let rawItem = StripInlineComment(String.FromBytes(trimmed.Bytes()[2..trimmed.Len()]))
+			let item = try ParseQuotedOrBare(rawItem, false)
+			meta.tags.Push(item)
+			continue
+		}
+		inTags = false
+		let colonIdx = match line.IndexOf(":") {
+			.Some(idx) => idx
+			.None => return .Err(SsgError.New(.InvalidFrontmatter, "expected 'key: value' in YAML frontmatter: " + trimmed))
+		}
+		let key = SliceToStr(line.Bytes(), 0, colonIdx).Trim()
+		if key.Len() == 0 {
+			return .Err(SsgError.New(.InvalidFrontmatter, "empty key in YAML frontmatter"))
+		}
+		let rawRest = SliceToStr(line.Bytes(), colonIdx + 1, line.Bytes().Len())
+		let val = StripInlineComment(rawRest)
+		if key == "tags" {
+			if val.Len() == 0 {
+				inTags = true
+			} else if val.StartsWith("[") {
+				meta.tags = try ParseInlineArray(val, false)
+			} else {
+				let single = try ParseQuotedOrBare(val, false)
+				if single.Len() > 0 {
+					meta.tags.Push(single)
+				}
+			}
+		} else {
+			let parsed = try ParseQuotedOrBare(val, false)
+			ApplyField(var meta, key, parsed)
+		}
+	}
+	.Ok(meta)
+}
+
+fun ParseTomlBlock(fmText: String) -> PageMeta ! SsgError {
+	var meta = PageMeta{ title: ""; slug: "" }
+	let bs = fmText.Bytes()
+	var pos: I64 = 0
+	for pos < bs.Len() {
+		let span = ReadLineSpan(bs, pos)
+		pos = span.next
+		let line = SliceToStr(bs, span.start, span.end)
+		let trimmed = line.Trim()
+		if trimmed.Len() == 0 || trimmed.StartsWith("#") { continue }
+		let eqIdx = match line.IndexOf("=") {
+			.Some(idx) => idx
+			.None => return .Err(SsgError.New(.InvalidFrontmatter, "expected 'key = value' in TOML frontmatter: " + trimmed))
+		}
+		let key = SliceToStr(line.Bytes(), 0, eqIdx).Trim()
+		if key.Len() == 0 {
+			return .Err(SsgError.New(.InvalidFrontmatter, "empty key in TOML frontmatter"))
+		}
+		var val = StripInlineComment(SliceToStr(line.Bytes(), eqIdx + 1, line.Bytes().Len()))
+		// Support multi-line TOML arrays ending with ']'.
+		if val.StartsWith("[") && !val.EndsWith("]") {
+			var acc = val
+			var closed = false
+			for pos < bs.Len() {
+				let ns = ReadLineSpan(bs, pos)
+				pos = ns.next
+				let nt = StripInlineComment(SliceToStr(bs, ns.start, ns.end))
+				if nt.Len() == 0 { continue }
+				acc = acc + " " + nt
+				if nt.EndsWith("]") {
+					closed = true
+					break
+				}
+			}
+			if !closed {
+				return .Err(SsgError.New(.InvalidFrontmatter, "unclosed array in TOML frontmatter"))
+			}
+			val = acc
+		}
+		if key == "tags" {
+			meta.tags = try ParseInlineArray(val, true)
+		} else {
+			let parsed = try ParseQuotedOrBare(val, true)
+			ApplyField(var meta, key, parsed)
+		}
+	}
+	.Ok(meta)
+}
+
+/// Parses optional TOML (`+++`) or YAML (`---`) frontmatter with a strict byte budget.
+pub fun ParseFrontmatterWithLimit(src: String, maxBytes: I64) -> ParsedPage ! SsgError {
+	let bs = src.Bytes()
+	if maxBytes < 0 {
+		return .Err(SsgError.New(.InvalidConfig, "maxBytes must be non-negative"))
+	}
+	if bs.Len() > maxBytes {
+		return .Err(SsgError.New(.LimitExceeded, "page exceeds maxPageBytes limit"))
+	}
+	if bs.Len() == 0 {
+		return .Ok(ParsedPage{ meta: PageMeta{ title: ""; slug: "" }; body: "" })
+	}
+	// Strip UTF-8 BOM if present at byte 0..3.
+	let startPos: I64 = if bs.Len() >= 3 && bs[0] == 239 && bs[1] == 187 && bs[2] == 191 { 3 } else { 0 }
+	let firstSpan = ReadLineSpan(bs, startPos)
+	let firstLine = SliceToStr(bs, firstSpan.start, firstSpan.end)
+	let kind = if firstLine == "---" {
+		FmKind.Yaml
+	} else if firstLine == "+++" {
+		FmKind.Toml
+	} else {
+		FmKind.None
+	}
+	match kind {
+		.None => {
+			let body = if startPos == 0 { src } else { SliceToStr(bs, startPos, bs.Len()) }
+			return .Ok(ParsedPage{ meta: PageMeta{ title: ""; slug: "" }; body: body })
+		}
+		_ => .()
+	}
+	let delim = match kind {
+		.Yaml => "---"
+		.Toml => "+++"
+		.None => ""
+	}
+	let fmStart = firstSpan.next
+	var pos = fmStart
+	var foundEnd = false
+	var fmEnd = fmStart
+	var bodyStart = bs.Len()
+	for pos < bs.Len() {
+		let span = ReadLineSpan(bs, pos)
+		let line = SliceToStr(bs, span.start, span.end)
+		if line == delim {
+			fmEnd = span.start
+			bodyStart = span.next
+			foundEnd = true
+			break
+		}
+		pos = span.next
+	}
+	if !foundEnd {
+		return .Err(SsgError.New(.InvalidFrontmatter, "unclosed frontmatter delimiter: " + delim))
+	}
+	let fmText = SliceToStr(bs, fmStart, fmEnd)
+	let meta = match kind {
+		.Yaml => try ParseYamlBlock(fmText)
+		.Toml => try ParseTomlBlock(fmText)
+		.None => PageMeta{ title: ""; slug: "" }
+	}
+	let body = SliceToStr(bs, bodyStart, bs.Len())
+	.Ok(ParsedPage{ meta: meta; body: body })
+}
+
+/// Parses optional TOML (`+++`) or YAML (`---`) frontmatter using default limits.
+pub fun ParseFrontmatter(src: String) -> ParsedPage ! SsgError {
+	ParseFrontmatterWithLimit(src, SsgLimits{}.maxPageBytes)
+}

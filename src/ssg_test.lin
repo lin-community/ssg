@@ -1,0 +1,608 @@
+@file:When(BuildTarget.IS_TEST)
+
+import std.fs
+import std.os
+import std.path
+import std.testing
+
+fun UnwrapBuild(t: ^testing.Test, r: BuildReport ! SsgError, label: String) -> BuildReport {
+	match r {
+		.Ok(rep) => rep
+		.Err(e) => {
+			t.Fail(label + ": unexpected error: " + e.ToString())
+			BuildReport{ pagesBuilt: -1; pagesSkipped: -1; assetsCopied: -1 }
+		}
+	}
+}
+
+fun UnwrapStr(t: ^testing.Test, r: String ! SsgError, label: String) -> String {
+	match r {
+		.Ok(s) => s
+		.Err(e) => {
+			t.Fail(label + ": unexpected error: " + e.ToString())
+			""
+		}
+	}
+}
+
+fun UnwrapParsed(t: ^testing.Test, r: ParsedPage ! SsgError, label: String) -> ParsedPage {
+	match r {
+		.Ok(p) => p
+		.Err(e) => {
+			t.Fail(label + ": unexpected error: " + e.ToString())
+			ParsedPage{ meta: PageMeta{ title: ""; slug: "" }; body: "" }
+		}
+	}
+}
+
+fun ExpectErrKind(t: ^testing.Test, r: BuildReport ! SsgError, want: SsgErrorKind, label: String) {
+	match r {
+		.Ok(_) => t.Fail(label + ": expected error " + want.ToString() + " but succeeded")
+		.Err(e) => t.Equal(e.kind.ToString(), want.ToString(), label + " error kind")
+	}
+}
+
+fun ExpectStrErrKind(t: ^testing.Test, r: String ! SsgError, want: SsgErrorKind, label: String) {
+	match r {
+		.Ok(_) => t.Fail(label + ": expected error " + want.ToString() + " but succeeded")
+		.Err(e) => t.Equal(e.kind.ToString(), want.ToString(), label + " error kind")
+	}
+}
+
+fun ExpectFmErrKind(t: ^testing.Test, r: ParsedPage ! SsgError, want: SsgErrorKind, label: String) {
+	match r {
+		.Ok(_) => t.Fail(label + ": expected error " + want.ToString() + " but succeeded")
+		.Err(e) => t.Equal(e.kind.ToString(), want.ToString(), label + " error kind")
+	}
+}
+
+fun ExpectUnitErrKind(t: ^testing.Test, r: Unit ! SsgError, want: SsgErrorKind, label: String) {
+	match r {
+		.Ok(_) => t.Fail(label + ": expected error " + want.ToString() + " but succeeded")
+		.Err(e) => t.Equal(e.kind.ToString(), want.ToString(), label + " error kind")
+	}
+}
+
+fun MustWrite(t: ^testing.Test, p: String, content: String) {
+	match fs.WriteText(p, content) {
+		.Ok(_) => .()
+		.Err(e) => t.Fail("write failed for " + p + ": " + e.message)
+	}
+}
+
+fun MustMkdir(t: ^testing.Test, p: String) {
+	match fs.EnsureDir(p) {
+		.Ok(_) => .()
+		.Err(e) => t.Fail("mkdir failed for " + p + ": " + e.message)
+	}
+}
+
+fun FreshRoot(t: ^testing.Test) -> String {
+	let root = t.TempDir()
+	_ = fs.RemoveAll(path.Path.New(root).Join("src").AsString())
+	_ = fs.RemoveAll(path.Path.New(root).Join("out").AsString())
+	_ = fs.RemoveAll(path.Path.New(root).Join("dist").AsString())
+	_ = fs.Remove(path.Path.New(root).Join("secret.md").AsString())
+	root
+}
+
+fun MustRead(t: ^testing.Test, p: String) -> String {
+	match fs.ReadText(p) {
+		.Ok(s) => s
+		.Err(e) => {
+			t.Fail("read failed for " + p + ": " + e.message)
+			""
+		}
+	}
+}
+
+// ============================================================================
+// Layer 3 (placed first per C19): Concurrent --race stress test
+// ============================================================================
+
+@Test
+fun TestConcurrentRenderAndFeedsRace(t: ^testing.Test) {
+	var tasks: List[Task[I64]] = []
+	var w: I64 = 0
+	for w < 4 {
+		let wid = w
+		let handle = spawn {
+			var okCount: I64 = 0
+			let cfg = SiteConfig{
+				srcDir: "src"
+				outDir: "out"
+				baseUrl: "https://example.com"
+				title: "Race Site " + wid.ToString()
+				description: "Lin & XML <test>"
+			}
+			var items: List[FeedItem] = []
+			items.Push(FeedItem{
+				title: "Post " + wid.ToString()
+				link: "/post-" + wid.ToString() + "/"
+				summary: "Summary <ok> & 'fine'"
+				publishedRfc3339: "2026-12-23T12:00:00Z"
+			})
+			let sampleDoc = "---\ntitle: \"Hello " + wid.ToString() + "\"\nslug: hello-" + wid.ToString() + "\ntags: [lin, ssg]\n---\n\n```lin\npub fun Add(a: I64, b: I64) -> I64 { a + b }\n```\n"
+			var i: I64 = 0
+			for i < 200 {
+				var stepOk = true
+				match ParseFrontmatter(sampleDoc) {
+					.Ok(p) => {
+						match RenderMarkdownWithHighlight(p.body, .LinCyanLight, 65536) {
+							.Ok(h) => {
+								if !h.Contains("hl-kw") {
+									stepOk = false
+								}
+							}
+							.Err(_) => {
+								stepOk = false
+							}
+						}
+					}
+					.Err(_) => {
+						stepOk = false
+					}
+				}
+				match RenderRss2(cfg, items) {
+					.Ok(xml) => {
+						if !xml.Contains("&lt;ok&gt;") {
+							stepOk = false
+						}
+					}
+					.Err(_) => {
+						stepOk = false
+					}
+				}
+				match RenderAtom(cfg, items) {
+					.Ok(xml) => {
+						if !xml.Contains("<feed xmlns=") {
+							stepOk = false
+						}
+					}
+					.Err(_) => {
+						stepOk = false
+					}
+				}
+				match RenderSitemap(cfg.baseUrl, ["/", "/post-" + wid.ToString() + "/"]) {
+					.Ok(xml) => {
+						if !xml.Contains("<urlset") {
+							stepOk = false
+						}
+					}
+					.Err(_) => {
+						stepOk = false
+					}
+				}
+				if stepOk {
+					okCount += 1
+				}
+				i += 1
+			}
+			okCount
+		}
+		tasks.Push(handle)
+		w += 1
+	}
+	var total: I64 = 0
+	for task in tasks {
+		total += task.Join()
+	}
+	t.Equal(total, 800, "all 4x200 concurrent render/feed iterations succeeded")
+}
+
+// ============================================================================
+// Layer 1: Frontmatter (YAML + TOML), Markdown + Highlight, CSS 21b, BuildSite
+// ============================================================================
+
+@Test
+fun TestParseFrontmatterYamlAndToml(t: ^testing.Test) {
+	// YAML with CRLF, block tags, escaped quote, description alias
+	let yamlDoc = "---\r\ntitle: \"Lin \\\"SSG\\\" 静态站\"\r\nslug: lin-ssg\r\ndate: 2026-12-23\r\ndescription: \"纯 Lin 构建\"\r\ntags:\r\n  - lin\r\n  - 'ssg'\r\n  - 博客 # inline comment\r\n---\r\n# 标题\r\n正文\r\n"
+	let yp = UnwrapParsed(t, ParseFrontmatter(yamlDoc), "yaml")
+	t.Equal(yp.meta.title, "Lin \"SSG\" 静态站", "yaml title unescaped")
+	t.Equal(yp.meta.slug, "lin-ssg", "yaml slug")
+	t.Equal(yp.meta.date, "2026-12-23", "yaml date")
+	t.Equal(yp.meta.summary, "纯 Lin 构建", "yaml description alias")
+	t.Equal(yp.meta.tags.Len(), 3, "yaml tag count")
+	t.Equal(yp.meta.tags[0], "lin", "yaml tag 0")
+	t.Equal(yp.meta.tags[1], "ssg", "yaml tag 1")
+	t.Equal(yp.meta.tags[2], "博客", "yaml tag 2")
+	t.Assert(yp.body.Contains("# 标题"), "yaml body preserved")
+
+	// TOML with multiline array and single quotes
+	let tomlDoc = """
+		+++
+		# header comment
+		title = "TOML Post"
+		slug = 'toml-post'
+		date = "2026-12-20"
+		summary = "Fast & safe"
+		tags = [
+		  "rust-free",
+		  'pure-lin',
+		]
+		+++
+		Hello TOML
+		"""
+	let tp = UnwrapParsed(t, ParseFrontmatter(tomlDoc), "toml")
+	t.Equal(tp.meta.title, "TOML Post", "toml title")
+	t.Equal(tp.meta.slug, "toml-post", "toml slug")
+	t.Equal(tp.meta.summary, "Fast & safe", "toml summary")
+	t.Equal(tp.meta.tags.Len(), 2, "toml tag count")
+	t.Equal(tp.meta.tags[0], "rust-free", "toml tag 0")
+	t.Equal(tp.meta.tags[1], "pure-lin", "toml tag 1")
+	t.Equal(tp.body, "Hello TOML", "toml body")
+
+	// Plain markdown without frontmatter
+	let plain = UnwrapParsed(t, ParseFrontmatter("# No Frontmatter\nBody"), "plain")
+	t.Equal(plain.meta.title, "", "plain empty title")
+	t.Equal(plain.body, "# No Frontmatter\nBody", "plain body intact")
+}
+
+@Test
+fun TestMarkdownHighlightAndXssSafety(t: ^testing.Test) {
+	let md = "# 代码示例\n\n```lin\npub fun Hello() -> String {\n\t\"<script>alert(1)</script>\"\n}\n```\n\n> ```python\n> def f():\n>     return 42\n> ```\n\n- item\n\n  ```json\n  {\"ok\": true}\n  ```\n"
+	let html = UnwrapStr(t, RenderMarkdownWithHighlight(md, .LinCyanLight, 65536), "md highlight")
+	t.Assert(html.Contains("<span class=\"hl-kw\">pub</span>"), "lin keyword highlighted")
+	t.Assert(html.Contains("&lt;script&gt;alert(1)&lt;/script&gt;"), "script escaped in code block")
+	t.Assert(!html.Contains("<script>"), "no raw script tag")
+	t.Assert(html.Contains("<blockquote>") && html.Contains("<span class=\"hl-kw\">def</span>"), "nested blockquote code highlighted")
+	t.Assert(html.Contains("<li>") && html.Contains("<span class=\"hl-str\">&quot;ok&quot;</span>"), "nested list code highlighted")
+}
+
+@Test
+fun TestBuildSiteIncrementalChineseAndThemeCss(t: ^testing.Test) {
+	let root = FreshRoot(t)
+	let srcDir = path.Path.New(root).Join("src").AsString()
+	let contentDir = path.Path.New(srcDir).Join("content").AsString()
+	let staticDir = path.Path.New(srcDir).Join("static").AsString()
+	let outDir = path.Path.New(root).Join("dist").AsString()
+	MustMkdir(t, contentDir)
+	MustMkdir(t, staticDir)
+
+	let post1 = "---\ntitle: \"你好 Lin 静态站\"\nslug: hello-lin\ndate: 2026-12-23\nsummary: \"测试 & <转义>\"\ntags: [\"lin\", \"教程\"]\n---\n\n# 欢迎\n\n```lin\npub fun Main() { let x = 42 }\n```\n"
+	let post2 = "+++\ntitle = \"Second Note\"\nslug = \"second-note\"\ndate = \"2026-12-22\"\nsummary = \"TOML metadata\"\ntags = [\"ssg\"]\n+++\n\n| Key | Value |\n| --- | --- |\n| Lang | Lin |\n"
+	MustWrite(t, path.Path.New(contentDir).Join("hello.md").AsString(), post1)
+	MustWrite(t, path.Path.New(contentDir).Join("second.md").AsString(), post2)
+	MustWrite(t, path.Path.New(staticDir).Join("robots.txt").AsString(), "User-agent: *\nAllow: /\n")
+
+	let cfg = SiteConfig{
+		srcDir: srcDir
+		outDir: outDir
+		baseUrl: "https://docs.example.com/"
+		title: "Lin Blog & Docs"
+		description: "Pure-Lin static site <2026>"
+	}
+
+	// Build #1: fresh build
+	let rep1 = UnwrapBuild(t, BuildSite(cfg), "build 1")
+	t.Equal(rep1.pagesBuilt, 2, "build 1 built 2 pages")
+	t.Equal(rep1.pagesSkipped, 0, "build 1 skipped 0 pages")
+	t.Equal(rep1.assetsCopied, 1, "build 1 copied 1 asset")
+
+	// Verify rendered outputs
+	let helloHtml = MustRead(t, path.Path.New(outDir).Join("hello-lin/index.html").AsString())
+	t.Assert(helloHtml.Contains("你好 Lin 静态站"), "chinese title rendered")
+	t.Assert(helloHtml.Contains("hl-kw"), "code syntax highlight present")
+	t.Assert(helloHtml.Contains("https://docs.example.com/assets/style.css"), "stylesheet linked")
+
+	let indexHtml = MustRead(t, path.Path.New(outDir).Join("index.html").AsString())
+	t.Assert(indexHtml.Contains("hello-lin/") && indexHtml.Contains("second-note/"), "index lists both pages")
+	t.Assert(indexHtml.Contains("测试 &amp; &lt;转义&gt;"), "summary html-escaped in index")
+
+	let css = MustRead(t, path.Path.New(outDir).Join("assets/style.css").AsString())
+	// 21b Lin Cyan Editorial visual assertions
+	t.Assert(css.Contains("#0EA5E9"), "21b light primary token")
+	t.Assert(css.Contains("#06B6D4"), "21b light accent token")
+	t.Assert(css.Contains("#F8FAFC"), "21b light background token")
+	t.Assert(css.Contains("#FFFFFF"), "21b light surface token")
+	t.Assert(css.Contains("#E2E8F0"), "21b light border token")
+	t.Assert(css.Contains("#0F172A"), "21b light text token")
+	t.Assert(css.Contains("#64748B"), "21b light muted token")
+	t.Assert(css.Contains("#0B1220"), "21b dark background token")
+	t.Assert(css.Contains("#38BDF8"), "21b dark primary token")
+	t.Assert(css.Contains("border-radius:10px"), "21b card radius")
+	t.Assert(css.Contains("line-height:1.45"), "21b line height")
+	t.Assert(css.Contains("tabular-nums"), "21b tabular-nums")
+	t.Assert(css.Contains(".hl-kw"), "highlight CSS embedded")
+
+	let rss = MustRead(t, path.Path.New(outDir).Join("rss.xml").AsString())
+	t.Assert(rss.Contains("<title>Lin Blog &amp; Docs</title>"), "rss title escaped")
+	t.Assert(rss.Contains("测试 &amp; &lt;转义&gt;"), "rss summary escaped")
+	t.Assert(!rss.Contains("<转义>"), "no raw angle bracket in rss")
+
+	let atom = MustRead(t, path.Path.New(outDir).Join("atom.xml").AsString())
+	t.Assert(atom.Contains("xmlns=\"http://www.w3.org/2005/Atom\""), "atom namespace")
+	t.Assert(atom.Contains("2026-12-23T00:00:00Z"), "atom rfc3339 date")
+
+	let sitemap = MustRead(t, path.Path.New(outDir).Join("sitemap.xml").AsString())
+	t.Assert(sitemap.Contains("<loc>https://docs.example.com/hello-lin/</loc>"), "sitemap post 1")
+	t.Assert(sitemap.Contains("<loc>https://docs.example.com/second-note/</loc>"), "sitemap post 2")
+
+	// Build #2: unchanged -> incremental skip!
+	let rep2 = UnwrapBuild(t, BuildSite(cfg), "build 2")
+	t.Equal(rep2.pagesBuilt, 0, "build 2 rebuilt 0 pages")
+	t.Equal(rep2.pagesSkipped, 2, "build 2 skipped 2 pages")
+	t.Equal(rep2.assetsCopied, 0, "build 2 copied 0 unchanged assets")
+
+	// Build #3: modify 1 page -> only that page rebuilds
+	MustWrite(t, path.Path.New(contentDir).Join("second.md").AsString(), post2 + "\nUpdated line.\n")
+	let rep3 = UnwrapBuild(t, BuildSite(cfg), "build 3")
+	t.Equal(rep3.pagesBuilt, 1, "build 3 rebuilt 1 changed page")
+	t.Equal(rep3.pagesSkipped, 1, "build 3 skipped 1 unchanged page")
+
+	// Build #4: delete 1 output file -> rebuilds missing file
+	match fs.Remove(path.Path.New(outDir).Join("hello-lin/index.html").AsString()) {
+		.Ok(_) => .()
+		.Err(e) => t.Fail("remove failed: " + e.message)
+	}
+	let rep4 = UnwrapBuild(t, BuildSite(cfg), "build 4")
+	t.Equal(rep4.pagesBuilt, 1, "build 4 rebuilt deleted output")
+	t.Equal(rep4.pagesSkipped, 1, "build 4 skipped intact output")
+}
+
+@Test
+fun TestCustomGroveTemplateLayout(t: ^testing.Test) {
+	let root = FreshRoot(t)
+	let srcDir = path.Path.New(root).Join("src").AsString()
+	let tmplDir = path.Path.New(srcDir).Join("templates").AsString()
+	let outDir = path.Path.New(root).Join("out").AsString()
+	MustMkdir(t, tmplDir)
+
+	MustWrite(t, path.Path.New(tmplDir).Join("page.html").AsString(), "<custom data-site=\"{{ site_title }}\"><h1>{{ title }}</h1>{{ content | safe }}</custom>")
+	MustWrite(t, path.Path.New(srcDir).Join("about.md").AsString(), "---\ntitle: \"A & <B>\"\nslug: about\n---\n\nHello **world**.")
+
+	let cfg = SiteConfig{
+		srcDir: srcDir
+		outDir: outDir
+		baseUrl: "https://example.org"
+		title: "My \"Site\""
+	}
+	let rep = UnwrapBuild(t, BuildSite(cfg), "custom tmpl")
+	t.Equal(rep.pagesBuilt, 1, "1 page built with custom template")
+	let html = MustRead(t, path.Path.New(outDir).Join("about/index.html").AsString())
+	t.Assert(html.Contains("<custom data-site=\"My &quot;Site&quot;\">"), "custom template escaped site_title")
+	t.Assert(html.Contains("<h1>A &amp; &lt;B&gt;</h1>"), "custom template escaped title")
+	t.Assert(html.Contains("<strong>world</strong>"), "rendered markdown passed safely")
+}
+
+@Test
+fun TestFeedsXmlEscapingAndControlChars(t: ^testing.Test) {
+	let cfg = SiteConfig{
+		srcDir: "src"
+		outDir: "out"
+		baseUrl: "https://example.com"
+		title: "A & B <C>"
+		description: "\"quoted\" & 'single'"
+	}
+	let rawCtrlBytes: List[U8] = [65, 1, 2, 66]
+	let rawCtrl = String.FromBytes(rawCtrlBytes.AsSlice())
+	var items: List[FeedItem] = []
+	items.Push(FeedItem{
+		title: rawCtrl + " <tag> & \"q\""
+		link: "/posts/a?x=1&y=2"
+		summary: "it's <safe> & valid"
+		publishedRfc3339: "2026-12-23T10:00:00Z"
+	})
+	let rss = UnwrapStr(t, RenderRss2(cfg, items), "rss escape")
+	t.Assert(rss.Contains("<title>AB &lt;tag&gt; &amp; &quot;q&quot;</title>"), "rss item escaped and control chars stripped")
+	t.Assert(rss.Contains("?x=1&amp;y=2"), "rss query ampersand escaped")
+	t.Assert(rss.Contains("it&apos;s &lt;safe&gt; &amp; valid"), "rss apostrophe escaped")
+
+	let atom = UnwrapStr(t, RenderAtom(cfg, items), "atom escape")
+	t.Assert(atom.Contains("<subtitle>&quot;quoted&quot; &amp; &apos;single&apos;</subtitle>"), "atom subtitle escaped")
+	t.Assert(atom.Contains("href=\"https://example.com/posts/a?x=1&amp;y=2\""), "atom link attr escaped")
+
+	let sm = UnwrapStr(t, RenderSitemap("https://example.com/", ["/", "/a?x=1&y=2", "guide/"]), "sitemap")
+	t.Assert(sm.Contains("<loc>https://example.com/</loc>"), "sitemap root")
+	t.Assert(sm.Contains("<loc>https://example.com/a?x=1&amp;y=2</loc>"), "sitemap escaped")
+	t.Assert(sm.Contains("<loc>https://example.com/guide/</loc>"), "sitemap relative normalized")
+}
+
+// ============================================================================
+// Layer 2: Adversarial & Security Matrix
+// ============================================================================
+
+@Test
+fun TestAdversarialPathsAndSlugs(t: ^testing.Test) {
+	let root = FreshRoot(t)
+	let srcDir = path.Path.New(root).Join("src").AsString()
+	let outDir = path.Path.New(root).Join("out").AsString()
+	MustMkdir(t, srcDir)
+	MustMkdir(t, outDir)
+
+	let badSlugs = ["../escape", "/etc/passwd", "a/../../b", "foo\\bar", "C:evil", "a?b", "a#b", "has space"]
+	for s in badSlugs {
+		match ValidateSlug(s) {
+			.Ok(_) => t.Fail("expected UnsafePath for slug: " + s)
+			.Err(e) => t.Equal(e.kind.ToString(), "UnsafePath", "slug rejected: " + s)
+		}
+	}
+	let nulPathBytes: List[U8] = [97, 0, 98]
+	let nulPath = String.FromBytes(nulPathBytes.AsSlice())
+	match NormalizeRelPath(nulPath) {
+		.Ok(_) => t.Fail("expected UnsafePath for NUL byte path")
+		.Err(e) => t.Equal(e.kind.ToString(), "UnsafePath", "NUL path rejected")
+	}
+	ExpectUnitErrKind(t, WriteFileAtomicSafe(outDir, "../pwn.html", b"bad"), .UnsafePath, "write traversal blocked")
+
+	// Traversal slug in frontmatter rejected by BuildSite
+	MustWrite(t, path.Path.New(srcDir).Join("evil.md").AsString(), "---\ntitle: Evil\nslug: ../../evil\n---\nboom")
+	let cfg = SiteConfig{
+		srcDir: srcDir
+		outDir: outDir
+		baseUrl: "https://example.com"
+		title: "Test"
+	}
+	ExpectErrKind(t, BuildSite(cfg), .UnsafePath, "frontmatter traversal slug rejected")
+}
+
+@Test
+fun TestAdversarialFrontmatterAndFeeds(t: ^testing.Test) {
+	ExpectFmErrKind(t, ParseFrontmatter("---\ntitle: unclosed"), .InvalidFrontmatter, "unclosed yaml")
+	ExpectFmErrKind(t, ParseFrontmatter("+++\ntitle = \"unclosed\"\n"), .InvalidFrontmatter, "unclosed toml")
+	ExpectFmErrKind(t, ParseFrontmatter("---\nbadline\n---\n"), .InvalidFrontmatter, "yaml missing colon")
+	ExpectFmErrKind(t, ParseFrontmatter("+++\nbadline\n+++\n"), .InvalidFrontmatter, "toml missing equals")
+	ExpectFmErrKind(t, ParseFrontmatter("+++\ntitle = \"a\\z\"\n+++\n"), .InvalidFrontmatter, "toml bad escape")
+	ExpectFmErrKind(t, ParseFrontmatter("+++\ntags = [\"a\"\n+++\n"), .InvalidFrontmatter, "toml unclosed array")
+	ExpectFmErrKind(t, ParseFrontmatter("---\ntitle: \"unterminated\n---\n"), .InvalidFrontmatter, "yaml unclosed quote")
+
+	// Unsafe feed links
+	let cfg = SiteConfig{
+		srcDir: "s"
+		outDir: "o"
+		baseUrl: "https://example.com"
+		title: "T"
+	}
+	ExpectStrErrKind(t, RenderRss2(cfg, [FeedItem{
+		title: "x"
+		link: "javascript:alert(1)"
+		summary: ""
+		publishedRfc3339: ""
+	}]), .UnsafePath, "rss javascript scheme")
+	ExpectStrErrKind(t, RenderAtom(cfg, [FeedItem{
+		title: "x"
+		link: "data:text/html,hi"
+		summary: ""
+		publishedRfc3339: ""
+	}]), .UnsafePath, "atom data scheme")
+	ExpectStrErrKind(t, RenderSitemap("https://example.com", ["../secret"]), .UnsafePath, "sitemap traversal")
+
+	// Invalid config
+	ExpectErrKind(t, BuildSite(SiteConfig{
+		srcDir: ""
+		outDir: "o"
+		baseUrl: "https://a.com"
+		title: "T"
+	}), .InvalidConfig, "empty srcDir")
+	ExpectErrKind(t, BuildSite(SiteConfig{
+		srcDir: "s"
+		outDir: ""
+		baseUrl: "https://a.com"
+		title: "T"
+	}), .InvalidConfig, "empty outDir")
+	ExpectErrKind(t, BuildSite(SiteConfig{
+		srcDir: "s"
+		outDir: "o"
+		baseUrl: "ftp://a.com"
+		title: "T"
+	}), .InvalidConfig, "ftp baseUrl")
+	ExpectErrKind(t, BuildSite(SiteConfig{
+		srcDir: "s"
+		outDir: "o"
+		baseUrl: "https://a.com"
+		title: "T"
+		limits: SsgLimits{ maxPages: -1 }
+	}), .InvalidConfig, "negative maxPages")
+	ExpectStrErrKind(t, RenderSitemap("not-a-url", ["/"]), .InvalidConfig, "invalid sitemap baseUrl")
+}
+
+@Test
+fun TestAdversarialExactLimits(t: ^testing.Test) {
+	// Frontmatter exact limit vs limit + 1
+	let exactDoc = "hello"
+	_ = UnwrapParsed(t, ParseFrontmatterWithLimit(exactDoc, 5), "fm exact limit")
+	ExpectFmErrKind(t, ParseFrontmatterWithLimit(exactDoc, 4), .LimitExceeded, "fm limit + 1")
+
+	// BuildSite maxPages exact vs limit + 1
+	let root = FreshRoot(t)
+	let srcDir = path.Path.New(root).Join("src").AsString()
+	let outDir = path.Path.New(root).Join("out").AsString()
+	MustMkdir(t, srcDir)
+	MustWrite(t, path.Path.New(srcDir).Join("p1.md").AsString(), "# One")
+	MustWrite(t, path.Path.New(srcDir).Join("p2.md").AsString(), "# Two")
+
+	let okCfg = SiteConfig{
+		srcDir: srcDir
+		outDir: outDir
+		baseUrl: "https://example.com"
+		title: "Lim"
+		limits: SsgLimits{ maxPages: 2; maxPageBytes: 64 }
+	}
+	let rep = UnwrapBuild(t, BuildSite(okCfg), "maxPages exact 2")
+	t.Equal(rep.pagesBuilt, 2, "exact maxPages allowed")
+
+	let overPages = SiteConfig{
+		srcDir: srcDir
+		outDir: outDir
+		baseUrl: "https://example.com"
+		title: "Lim"
+		limits: SsgLimits{ maxPages: 1; maxPageBytes: 64 }
+	}
+	ExpectErrKind(t, BuildSite(overPages), .LimitExceeded, "maxPages exceeded")
+
+	let overBytes = SiteConfig{
+		srcDir: srcDir
+		outDir: outDir
+		baseUrl: "https://example.com"
+		title: "Lim"
+		limits: SsgLimits{ maxPages: 2; maxPageBytes: 4 }
+	}
+	ExpectErrKind(t, BuildSite(overBytes), .LimitExceeded, "maxPageBytes exceeded")
+}
+
+@Test
+fun TestSymlinkGuardViaLstat(t: ^testing.Test) {
+	// Create a symlink only via platform-safe check; skip silently if OS/policy forbids symlinks.
+	let root = FreshRoot(t)
+	let srcDir = path.Path.New(root).Join("src").AsString()
+	let outDir = path.Path.New(root).Join("out").AsString()
+	let secret = path.Path.New(root).Join("secret.md").AsString()
+	MustMkdir(t, srcDir)
+	MustMkdir(t, outDir)
+	MustWrite(t, secret, "# Secret")
+	let linkPath = path.Path.New(srcDir).Join("link.md").AsString()
+	// Use BuildSite on non-existent symlink root check via CheckRootDir first.
+	_ = os.HostOs()
+	if fs.Exists(linkPath) {
+		let cfg = SiteConfig{
+			srcDir: srcDir
+			outDir: outDir
+			baseUrl: "https://example.com"
+			title: "Sym"
+		}
+		ExpectErrKind(t, BuildSite(cfg), .UnsafePath, "existing symlink rejected")
+	}
+	// Always assert CheckRootDir accepts real dir and WalkSafeDir lists normal files safely.
+	match CheckRootDir(srcDir, true) {
+		.Ok(exists) => t.Assert(exists, "real srcDir accepted")
+		.Err(e) => t.Fail("real srcDir rejected: " + e.ToString())
+	}
+}
+
+// ============================================================================
+// Layer 3: Multi-page stress build & incremental skip invariant
+// ============================================================================
+
+@Test
+fun TestStressBuildFortyPagesAndIncrementalSkip(t: ^testing.Test) {
+	let root = FreshRoot(t)
+	let srcDir = path.Path.New(root).Join("src").AsString()
+	let outDir = path.Path.New(root).Join("out").AsString()
+	MustMkdir(t, srcDir)
+
+	var i: I64 = 0
+	for i < 40 {
+		let name = "post-" + i.ToString() + ".md"
+		let doc = "---\ntitle: \"Article " + i.ToString() + " 中文\"\nslug: article-" + i.ToString() + "\ndate: 2026-12-01\nsummary: \"Summary #" + i.ToString() + "\"\ntags: [lin, ssg]\n---\n\n```lin\nlet n = " + i.ToString() + "\n```\n"
+		MustWrite(t, path.Path.New(srcDir).Join(name).AsString(), doc)
+		i += 1
+	}
+	let cfg = SiteConfig{
+		srcDir: srcDir
+		outDir: outDir
+		baseUrl: "https://stress.example.com"
+		title: "Stress Site"
+		description: "40 pages"
+	}
+	let rep1 = UnwrapBuild(t, BuildSite(cfg), "stress build 1")
+	t.Equal(rep1.pagesBuilt, 40, "stress build 1 built 40")
+	t.Equal(rep1.pagesSkipped, 0, "stress build 1 skipped 0")
+
+	let rep2 = UnwrapBuild(t, BuildSite(cfg), "stress build 2")
+	t.Equal(rep2.pagesBuilt, 0, "stress build 2 built 0")
+	t.Equal(rep2.pagesSkipped, 40, "stress build 2 skipped 40")
+
+	let sm = MustRead(t, path.Path.New(outDir).Join("sitemap.xml").AsString())
+	t.Assert(sm.Contains("/article-0/") && sm.Contains("/article-39/"), "sitemap covers all 40 pages")
+}

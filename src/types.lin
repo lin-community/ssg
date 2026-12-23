@@ -1,0 +1,158 @@
+//! Public types, error model, limits, and configuration validation for `ssg`.
+
+/// Error category returned by `ssg` operations.
+pub enum SsgErrorKind {
+	InvalidConfig
+	InvalidFrontmatter
+	UnsafePath
+	LimitExceeded
+	Io
+}
+
+def SsgErrorKind {
+	/// Returns a stable string label for the error kind.
+	pub fun ToString(self) -> String {
+		match self {
+			.InvalidConfig => "InvalidConfig"
+			.InvalidFrontmatter => "InvalidFrontmatter"
+			.UnsafePath => "UnsafePath"
+			.LimitExceeded => "LimitExceeded"
+			.Io => "Io"
+		}
+	}
+}
+
+/// Structured error returned by `ssg` APIs.
+pub struct SsgError {
+	pub kind: SsgErrorKind
+	pub message: String
+}
+
+def SsgError {
+	/// Constructs a new `SsgError`.
+	pub fun New(kind: SsgErrorKind, message: String) -> SsgError {
+		SsgError{ kind: kind; message: message }
+	}
+
+	/// Formats the error as `<Kind>: <message>`.
+	pub fun ToString(self) -> String {
+		self.kind.ToString() + ": " + self.message
+	}
+}
+
+/// Resource budgets enforced before allocation, parsing, or writing.
+pub struct SsgLimits {
+	pub maxPages: I64 = 5000
+	pub maxPageBytes: I64 = 4194304
+}
+
+def SsgLimits {
+	/// Returns the default resource limits.
+	pub fun Default() -> SsgLimits {
+		SsgLimits{}
+	}
+}
+
+/// Site-level configuration for `BuildSite`, `RenderRss2`, and `RenderAtom`.
+pub struct SiteConfig {
+	pub srcDir: String
+	pub outDir: String
+	pub baseUrl: String
+	pub title: String
+	pub description: String = ""
+	pub limits: SsgLimits = SsgLimits{}
+}
+
+/// Metadata parsed from TOML (`+++`) or YAML (`---`) frontmatter.
+pub struct PageMeta {
+	pub title: String
+	pub slug: String
+	pub date: String = ""
+	pub summary: String = ""
+	pub tags: List[String] = []
+}
+
+/// Result of parsing a Markdown document with optional frontmatter.
+pub struct ParsedPage {
+	pub meta: PageMeta
+	pub body: String
+}
+
+/// Single syndication entry for RSS 2.0 and Atom 1.0 feeds.
+pub struct FeedItem {
+	pub title: String
+	pub link: String
+	pub summary: String
+	pub publishedRfc3339: String
+}
+
+/// Summary counters returned by `BuildSite`.
+pub struct BuildReport {
+	pub pagesBuilt: I64
+	pub pagesSkipped: I64
+	pub assetsCopied: I64
+}
+
+fun HasControlByte(s: String) -> Bool {
+	let bs = s.Bytes()
+	var i: I64 = 0
+	for i < bs.Len() {
+		let b = bs[i]
+		if b < 32 || b == 127 { return true }
+		i += 1
+	}
+	false
+}
+
+fun ValidateLimits(lim: SsgLimits) -> Unit ! SsgError {
+	if lim.maxPages < 0 {
+		return .Err(SsgError.New(.InvalidConfig, "limits.maxPages must be non-negative"))
+	}
+	if lim.maxPageBytes < 0 {
+		return .Err(SsgError.New(.InvalidConfig, "limits.maxPageBytes must be non-negative"))
+	}
+	.Ok(.())
+}
+
+fun ValidateBaseUrl(baseUrl: String) -> String ! SsgError {
+	let trimmed = baseUrl.Trim()
+	if trimmed.Len() == 0 {
+		return .Err(SsgError.New(.InvalidConfig, "baseUrl must not be empty"))
+	}
+	if HasControlByte(trimmed) {
+		return .Err(SsgError.New(.InvalidConfig, "baseUrl contains control characters"))
+	}
+	if !trimmed.StartsWith("http://") && !trimmed.StartsWith("https://") {
+		return .Err(SsgError.New(.InvalidConfig, "baseUrl must start with http:// or https://"))
+	}
+	if trimmed.Contains("..") {
+		return .Err(SsgError.New(.InvalidConfig, "baseUrl must not contain '..'"))
+	}
+	var end = trimmed.Len()
+	let bs = trimmed.Bytes()
+	for end > 0 && bs[end - 1] == b'/' {
+		end -= 1
+	}
+	if end == 0 { return .Err(SsgError.New(.InvalidConfig, "baseUrl is invalid")) }
+	.Ok(String.FromBytes(bs[0..end]))
+}
+
+fun ValidateConfig(cfg: SiteConfig) -> String ! SsgError {
+	try ValidateLimits(cfg.limits)
+	if cfg.srcDir.Trim().Len() == 0 {
+		return .Err(SsgError.New(.InvalidConfig, "srcDir must not be empty"))
+	}
+	if cfg.outDir.Trim().Len() == 0 {
+		return .Err(SsgError.New(.InvalidConfig, "outDir must not be empty"))
+	}
+	if HasControlByte(cfg.srcDir) || HasControlByte(cfg.outDir) {
+		return .Err(SsgError.New(.InvalidConfig, "directory path contains control characters"))
+	}
+	if cfg.title.Trim().Len() == 0 {
+		return .Err(SsgError.New(.InvalidConfig, "title must not be empty"))
+	}
+	if HasControlByte(cfg.title) {
+		return .Err(SsgError.New(.InvalidConfig, "title contains control characters"))
+	}
+	ValidateBaseUrl(cfg.baseUrl)
+}

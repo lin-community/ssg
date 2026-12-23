@@ -1,0 +1,13 @@
+[package]
+name = "ssg"
+version = "0.1.0"
+lin = ">=0.20.0"
+entry = "src"
+description = "Pure-Lin static site generator with TOML/YAML frontmatter, Markdown + syntax highlighting, grove.tmpl layouts, incremental builds, symlink-safe IO, and RSS 2.0 / Atom 1.0 / Sitemap feeds."
+description_zh = "纯 Lin 静态站点生成器，支持 TOML/YAML Frontmatter、Markdown 与代码高亮、grove.tmpl 布局模板、内容哈希增量构建、防符号链接穿越与 RSS 2.0 / Atom 1.0 / Sitemap 输出。"
+license = "Apache-2.0"
+
+[dependencies]
+"lin-community/markdown" = ">=0.1.4"
+"lin-community/grove" = ">=0.3.2"
+"lin-community/highlight" = ">=0.1.0"

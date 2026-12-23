@@ -1,0 +1,220 @@
+//! XML-safe RSS 2.0, Atom 1.0, and Sitemap 0.9 feed generators.
+
+import std.strings
+
+/// Escapes text for XML 1.0 element content and attributes, dropping illegal control bytes.
+pub fun XmlEscape(s: String) -> String {
+	let bs = s.Bytes()
+	var out = List[U8].WithCapacity(bs.Len() + 16)
+	var i: I64 = 0
+	for i < bs.Len() {
+		let b = bs[i]
+		if b == b'&' {
+			AppendBytes(var out, b"&amp;")
+		} else if b == b'<' {
+			AppendBytes(var out, b"&lt;")
+		} else if b == b'>' {
+			AppendBytes(var out, b"&gt;")
+		} else if b == b'"' {
+			AppendBytes(var out, b"&quot;")
+		} else if b == b'\'' {
+			AppendBytes(var out, b"&apos;")
+		} else if b < 32 && b != 9 && b != 10 && b != 13 {
+			// Skip illegal XML 1.0 control characters.
+		} else {
+			out.Push(b)
+		}
+		i += 1
+	}
+	String.FromBytes(out.AsSlice())
+}
+
+fun AppendBytes(var dst: List[U8], src: Slice[U8]) {
+	var i: I64 = 0
+	for i < src.Len() {
+		dst.Push(src[i])
+		i += 1
+	}
+}
+
+fun JoinBaseUrl(baseUrl: String, relPath: String) -> String {
+	let trimmed = relPath.Trim()
+	if trimmed.Len() == 0 || trimmed == "/" { return baseUrl + "/" }
+	if trimmed.StartsWith("http://") || trimmed.StartsWith("https://") {
+		return trimmed
+	}
+	if trimmed.StartsWith("/") { return baseUrl + trimmed }
+	baseUrl + "/" + trimmed
+}
+
+fun ValidateFeedLink(link: String) -> Unit ! SsgError {
+	let t = link.Trim()
+	if t.Len() == 0 {
+		return .Err(SsgError.New(.InvalidConfig, "feed link must not be empty"))
+	}
+	let lower = t.ToAsciiLower()
+	if lower.StartsWith("javascript:") || lower.StartsWith("data:") || lower.StartsWith("vbscript:") {
+		return .Err(SsgError.New(.UnsafePath, "unsafe feed link scheme: " + t))
+	}
+	if t.Contains("..") {
+		return .Err(SsgError.New(.UnsafePath, "feed link must not contain '..': " + t))
+	}
+	let bs = t.Bytes()
+	for b in bs {
+		if b < 32 || b == 127 {
+			return .Err(SsgError.New(.UnsafePath, "feed link contains control character"))
+		}
+	}
+	.Ok(.())
+}
+
+/// Converts a `YYYY-MM-DD` date into RFC 3339 midnight UTC, leaving existing RFC 3339 intact.
+fun NormalizeRfc3339(date: String) -> String {
+	let t = date.Trim()
+	if t.Len() == 0 { return "1970-01-01T00:00:00Z" }
+	if t.Len() == 10 && t.ByteAt(4) == b'-' && t.ByteAt(7) == b'-' {
+		return t + "T00:00:00Z"
+	}
+	t
+}
+
+/// Renders an XML-escaped RSS 2.0 feed for `cfg` and `items`.
+pub fun RenderRss2(cfg: SiteConfig, items: List[FeedItem]) -> String ! SsgError {
+	let base = try ValidateBaseUrl(cfg.baseUrl)
+	try ValidateLimits(cfg.limits)
+	if cfg.title.Trim().Len() == 0 {
+		return .Err(SsgError.New(.InvalidConfig, "site title must not be empty"))
+	}
+	if items.Len() > cfg.limits.maxPages {
+		return .Err(SsgError.New(.LimitExceeded, "feed item count exceeds maxPages"))
+	}
+	let sb = StringBuilder.New()
+	sb.Append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
+	sb.Append("<rss version=\"2.0\">\n")
+	sb.Append("  <channel>\n")
+	sb.Append("    <title>")
+	sb.Append(XmlEscape(cfg.title))
+	sb.Append("</title>\n")
+	sb.Append("    <link>")
+	sb.Append(XmlEscape(base + "/"))
+	sb.Append("</link>\n")
+	sb.Append("    <description>")
+	sb.Append(XmlEscape(cfg.description))
+	sb.Append("</description>\n")
+	for item in items {
+		try ValidateFeedLink(item.link)
+		let absLink = JoinBaseUrl(base, item.link)
+		sb.Append("    <item>\n")
+		sb.Append("      <title>")
+		sb.Append(XmlEscape(item.title))
+		sb.Append("</title>\n")
+		sb.Append("      <link>")
+		sb.Append(XmlEscape(absLink))
+		sb.Append("</link>\n")
+		sb.Append("      <guid isPermaLink=\"true\">")
+		sb.Append(XmlEscape(absLink))
+		sb.Append("</guid>\n")
+		sb.Append("      <description>")
+		sb.Append(XmlEscape(item.summary))
+		sb.Append("</description>\n")
+		if item.publishedRfc3339.Trim().Len() > 0 {
+			sb.Append("      <pubDate>")
+			sb.Append(XmlEscape(item.publishedRfc3339.Trim()))
+			sb.Append("</pubDate>\n")
+		}
+		sb.Append("    </item>\n")
+	}
+	sb.Append("  </channel>\n")
+	sb.Append("</rss>\n")
+	.Ok(sb.Build())
+}
+
+/// Renders an XML-escaped Atom 1.0 feed for `cfg` and `items`.
+pub fun RenderAtom(cfg: SiteConfig, items: List[FeedItem]) -> String ! SsgError {
+	let base = try ValidateBaseUrl(cfg.baseUrl)
+	try ValidateLimits(cfg.limits)
+	if cfg.title.Trim().Len() == 0 {
+		return .Err(SsgError.New(.InvalidConfig, "site title must not be empty"))
+	}
+	if items.Len() > cfg.limits.maxPages {
+		return .Err(SsgError.New(.LimitExceeded, "feed item count exceeds maxPages"))
+	}
+	var updated = "1970-01-01T00:00:00Z"
+	for item in items {
+		let d = item.publishedRfc3339.Trim()
+		if d.Len() > 0 && (updated == "1970-01-01T00:00:00Z" || d > updated) {
+			updated = d
+		}
+	}
+	let sb = StringBuilder.New()
+	sb.Append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
+	sb.Append("<feed xmlns=\"http://www.w3.org/2005/Atom\">\n")
+	sb.Append("  <title>")
+	sb.Append(XmlEscape(cfg.title))
+	sb.Append("</title>\n")
+	if cfg.description.Len() > 0 {
+		sb.Append("  <subtitle>")
+		sb.Append(XmlEscape(cfg.description))
+		sb.Append("</subtitle>\n")
+	}
+	sb.Append("  <id>")
+	sb.Append(XmlEscape(base + "/"))
+	sb.Append("</id>\n")
+	sb.Append("  <link href=\"")
+	sb.Append(XmlEscape(base + "/"))
+	sb.Append("\" />\n")
+	sb.Append("  <link rel=\"self\" href=\"")
+	sb.Append(XmlEscape(base + "/atom.xml"))
+	sb.Append("\" />\n")
+	sb.Append("  <updated>")
+	sb.Append(XmlEscape(updated))
+	sb.Append("</updated>\n")
+	for item in items {
+		try ValidateFeedLink(item.link)
+		let absLink = JoinBaseUrl(base, item.link)
+		let entryUpdated = NormalizeRfc3339(item.publishedRfc3339)
+		sb.Append("  <entry>\n")
+		sb.Append("    <title>")
+		sb.Append(XmlEscape(item.title))
+		sb.Append("</title>\n")
+		sb.Append("    <id>")
+		sb.Append(XmlEscape(absLink))
+		sb.Append("</id>\n")
+		sb.Append("    <link href=\"")
+		sb.Append(XmlEscape(absLink))
+		sb.Append("\" />\n")
+		sb.Append("    <updated>")
+		sb.Append(XmlEscape(entryUpdated))
+		sb.Append("</updated>\n")
+		sb.Append("    <summary>")
+		sb.Append(XmlEscape(item.summary))
+		sb.Append("</summary>\n")
+		sb.Append("  </entry>\n")
+	}
+	sb.Append("</feed>\n")
+	.Ok(sb.Build())
+}
+
+/// Renders an XML-escaped Sitemap 0.9 document for `baseUrl` and `paths`.
+pub fun RenderSitemap(baseUrl: String, paths: List[String]) -> String ! SsgError {
+	let base = try ValidateBaseUrl(baseUrl)
+	let sb = StringBuilder.New()
+	sb.Append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
+	sb.Append("<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n")
+	for p in paths {
+		let t = p.Trim()
+		if t.Len() == 0 {
+			sb.Append("  <url><loc>")
+			sb.Append(XmlEscape(base + "/"))
+			sb.Append("</loc></url>\n")
+			continue
+		}
+		try ValidateFeedLink(t)
+		let loc = JoinBaseUrl(base, t)
+		sb.Append("  <url><loc>")
+		sb.Append(XmlEscape(loc))
+		sb.Append("</loc></url>\n")
+	}
+	sb.Append("</urlset>\n")
+	.Ok(sb.Build())
+}

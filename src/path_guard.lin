@@ -1,0 +1,315 @@
+//! Symlink-safe filesystem guards and relative path normalization using `std.fs.Lstat`.
+
+import std.fs
+import std.path
+import std.strings
+
+fun IsAsciiAlpha(b: U8) -> Bool {
+	b >= b'A' && b <= b'Z' || b >= b'a' && b <= b'z'
+}
+
+/// Validates and normalizes a relative POSIX-style path (rejecting traversal,
+/// absolute paths, drive prefixes, backslashes, NUL bytes, and control bytes).
+fun NormalizeRelPath(raw: String) -> String ! SsgError {
+	let bs = raw.Bytes()
+	if bs.Len() == 0 {
+		return .Err(SsgError.New(.UnsafePath, "relative path must not be empty"))
+	}
+	var i: I64 = 0
+	for i < bs.Len() {
+		let b = bs[i]
+		if b == 0 || b < 32 || b == 127 {
+			return .Err(SsgError.New(.UnsafePath, "path contains invalid control or NUL byte"))
+		}
+		if b == b'\\' {
+			return .Err(SsgError.New(.UnsafePath, "path must not contain backslashes"))
+		}
+		i += 1
+	}
+	if bs[0] == b'/' {
+		return .Err(SsgError.New(.UnsafePath, "absolute path is not allowed: " + raw))
+	}
+	if bs.Len() >= 2 && IsAsciiAlpha(bs[0]) && bs[1] == b':' {
+		return .Err(SsgError.New(.UnsafePath, "drive-qualified path is not allowed: " + raw))
+	}
+	let parts = raw.Split("/")
+	var clean: List[String] = []
+	for seg in parts {
+		if seg.Len() == 0 || seg == "." { continue }
+		if seg == ".." {
+			return .Err(SsgError.New(.UnsafePath, "path traversal '..' is not allowed: " + raw))
+		}
+		if seg.Contains(":") {
+			return .Err(SsgError.New(.UnsafePath, "colon is not allowed in relative path segment: " + seg))
+		}
+		clean.Push(seg)
+	}
+	if clean.Len() == 0 {
+		return .Err(SsgError.New(.UnsafePath, "relative path resolves to empty: " + raw))
+	}
+	.Ok(String.Join(clean.AsSlice(), "/"))
+}
+
+/// Validates a page slug so it maps cleanly inside `outDir`.
+fun ValidateSlug(slug: String) -> String ! SsgError {
+	let trimmed = slug.Trim()
+	if trimmed.Len() == 0 {
+		return .Err(SsgError.New(.UnsafePath, "slug must not be empty"))
+	}
+	if trimmed.Contains("?") || trimmed.Contains("#") || trimmed.Contains(" ") || trimmed.Contains("\t") {
+		return .Err(SsgError.New(.UnsafePath, "slug contains forbidden characters: " + trimmed))
+	}
+	NormalizeRelPath(trimmed)
+}
+
+/// Joins `root` with a normalized relative path using `std.path.Path`.
+fun JoinUnderRoot(root: String, relPath: String) -> String {
+	path.Path.New(root).Join(relPath).AsString()
+}
+
+/// Checks a root directory directly via `fs.Lstat` (without walking parents such as `/var`).
+/// Rejects symlinks and non-directories. Returns `true` if the directory already exists.
+fun CheckRootDir(dir: String, mustExist: Bool) -> Bool ! SsgError {
+	match fs.Lstat(dir) {
+		.Ok(meta) => {
+			if meta.isSymlink {
+				return .Err(SsgError.New(.UnsafePath, "directory must not be a symlink: " + dir))
+			}
+			if !meta.isDir {
+				return .Err(SsgError.New(.InvalidConfig, "path is not a directory: " + dir))
+			}
+			.Ok(true)
+		}
+		.Err(_) => {
+			if mustExist {
+				return .Err(SsgError.New(.Io, "directory does not exist: " + dir))
+			}
+			.Ok(false)
+		}
+	}
+}
+
+/// Ensures every existing prefix component of `relPath` beneath `root` is NOT a symlink.
+fun EnsureNoSymlinkChain(root: String, relPath: String) -> Unit ! SsgError {
+	let parts = relPath.Split("/")
+	var cur = path.Path.New(root)
+	var i: I64 = 0
+	for i < parts.Len() {
+		let seg = parts[i]
+		cur = cur.Join(seg)
+		let full = cur.AsString()
+		match fs.Lstat(full) {
+			.Ok(meta) => {
+				if meta.isSymlink {
+					return .Err(SsgError.New(.UnsafePath, "symlink rejected under root: " + relPath))
+				}
+				if i + 1 < parts.Len() && !meta.isDir {
+					return .Err(SsgError.New(.UnsafePath, "parent path is not a directory: " + relPath))
+				}
+			}
+			.Err(_) => {
+				return .Ok(.())
+			}
+		}
+		i += 1
+	}
+	.Ok(.())
+}
+
+/// Validates that `relPath` stays inside `outDir` and passes `fs.Lstat` symlink checks.
+fun EnsureSafeOutputPath(outDir: String, relPath: String) -> String ! SsgError {
+	let norm = try NormalizeRelPath(relPath)
+	try EnsureNoSymlinkChain(outDir, norm)
+	.Ok(JoinUnderRoot(outDir, norm))
+}
+
+/// Ensures every directory component in `relDir` exists beneath `outDir` with zero symlinks.
+fun EnsureSafeDir(outDir: String, relDir: String) -> Unit ! SsgError {
+	if relDir.Len() == 0 { return .Ok(.()) }
+	let norm = try NormalizeRelPath(relDir)
+	let parts = norm.Split("/")
+	var cur = path.Path.New(outDir)
+	for seg in parts {
+		cur = cur.Join(seg)
+		let full = cur.AsString()
+		match fs.Lstat(full) {
+			.Ok(meta) => {
+				if meta.isSymlink {
+					return .Err(SsgError.New(.UnsafePath, "symlink directory rejected: " + norm))
+				}
+				if !meta.isDir {
+					return .Err(SsgError.New(.UnsafePath, "expected directory at path: " + norm))
+				}
+			}
+			.Err(_) => {
+				match fs.EnsureDir(full) {
+					.Ok(_) => .()
+					.Err(e) => return .Err(SsgError.New(.Io, "failed to create dir: " + e.message))
+				}
+			}
+		}
+	}
+	.Ok(.())
+}
+
+fun ParentRelDir(normRel: String) -> String {
+	match normRel.LastIndexOf("/") {
+		.Some(idx) => String.FromBytes(normRel.Bytes()[0..idx])
+		.None => ""
+	}
+}
+
+fun WriteAtomicLocal(targetPath: String, data: Slice[U8]) -> Unit ! SsgError {
+	let tmpPath = targetPath + ".ssg.tmp"
+	match fs.Lstat(tmpPath) {
+		.Ok(m) => {
+			if m.isSymlink {
+				return .Err(SsgError.New(.UnsafePath, "temp path must not be a symlink: " + tmpPath))
+			}
+			if m.isDir {
+				return .Err(SsgError.New(.UnsafePath, "temp path is a directory: " + tmpPath))
+			}
+		}
+		.Err(_) => .()
+	}
+	var file = match fs.File.Create(tmpPath) {
+		.Ok(f) => f
+		.Err(e) => return .Err(SsgError.New(.Io, "failed to create temp file: " + e.message))
+	}
+	var offset: I64 = 0
+	for offset < data.Len() {
+		let written = match file.Write(data[offset..data.Len()]) {
+			.Ok(n) => n
+			.Err(e) => {
+				file.Close()
+				_ = fs.Remove(tmpPath)
+				return .Err(SsgError.New(.Io, "failed to write temp file: " + e.message))
+			}
+		}
+		if written <= 0 {
+			file.Close()
+			_ = fs.Remove(tmpPath)
+			return .Err(SsgError.New(.Io, "short write to temp file"))
+		}
+		offset += written
+	}
+	match file.Sync() {
+		.Ok(_) => .()
+		.Err(e) => {
+			file.Close()
+			_ = fs.Remove(tmpPath)
+			return .Err(SsgError.New(.Io, "failed to sync temp file: " + e.message))
+		}
+	}
+	file.Close()
+	match fs.Rename(tmpPath, targetPath) {
+		.Ok(_) => .Ok(.())
+		.Err(e) => {
+			_ = fs.Remove(tmpPath)
+			.Err(SsgError.New(.Io, "failed to rename temp file: " + e.message))
+		}
+	}
+}
+
+/// Writes `data` atomically inside `outDir` after verifying path containment and zero symlinks.
+fun WriteFileAtomicSafe(outDir: String, relPath: String, data: Slice[U8]) -> Unit ! SsgError {
+	let norm = try NormalizeRelPath(relPath)
+	let parentRel = ParentRelDir(norm)
+	try EnsureSafeDir(outDir, parentRel)
+	let full = try EnsureSafeOutputPath(outDir, norm)
+	match fs.Lstat(full) {
+		.Ok(meta) => {
+			if meta.isSymlink {
+				return .Err(SsgError.New(.UnsafePath, "refusing to overwrite symlink: " + norm))
+			}
+			if meta.isDir {
+				return .Err(SsgError.New(.UnsafePath, "refusing to overwrite directory: " + norm))
+			}
+		}
+		.Err(_) => .()
+	}
+	WriteAtomicLocal(full, data)
+}
+
+/// Checks whether a regular file (not a symlink or dir) exists safely under `root`.
+fun SafeFileExists(root: String, relPath: String) -> Bool ! SsgError {
+	let norm = try NormalizeRelPath(relPath)
+	try EnsureNoSymlinkChain(root, norm)
+	let full = JoinUnderRoot(root, norm)
+	match fs.Lstat(full) {
+		.Ok(meta) => {
+			if meta.isSymlink {
+				return .Err(SsgError.New(.UnsafePath, "symlink rejected: " + norm))
+			}
+			.Ok(meta.isFile)
+		}
+		.Err(_) => .Ok(false)
+	}
+}
+
+/// Reads a regular file safely under `root`, enforcing `maxBytes` BEFORE allocating full buffer.
+fun ReadFileBytesSafe(root: String, relPath: String, maxBytes: I64) -> List[U8] ! SsgError {
+	let norm = try NormalizeRelPath(relPath)
+	try EnsureNoSymlinkChain(root, norm)
+	let full = JoinUnderRoot(root, norm)
+	let meta = match fs.Lstat(full) {
+		.Ok(m) => m
+		.Err(e) => return .Err(SsgError.New(.Io, "failed to lstat " + norm + ": " + e.message))
+	}
+	if meta.isSymlink {
+		return .Err(SsgError.New(.UnsafePath, "symlink file rejected: " + norm))
+	}
+	if !meta.isFile {
+		return .Err(SsgError.New(.UnsafePath, "not a regular file: " + norm))
+	}
+	if meta.size > maxBytes {
+		return .Err(SsgError.New(.LimitExceeded, "file exceeds maxPageBytes: " + norm))
+	}
+	match fs.ReadBytes(full) {
+		.Ok(bs) => {
+			if bs.Len() > maxBytes {
+				return .Err(SsgError.New(.LimitExceeded, "file exceeds maxPageBytes: " + norm))
+			}
+			.Ok(bs)
+		}
+		.Err(e) => .Err(SsgError.New(.Io, "failed to read " + norm + ": " + e.message))
+	}
+}
+
+/// Recursively collects sorted relative file paths inside `rootDir`.
+/// Calls `fs.Lstat` on every entry and immediately rejects any symbolic link.
+fun WalkSafeDir(rootDir: String, relSub: String, var outFiles: List[String], maxEntries: I64, depth: I64) -> Unit ! SsgError {
+	if depth > 64 {
+		return .Err(SsgError.New(.LimitExceeded, "directory nesting depth exceeded"))
+	}
+	let dirPath = if relSub.Len() == 0 { rootDir } else { JoinUnderRoot(rootDir, relSub) }
+	var entries = match fs.ListEntries(dirPath) {
+		.Ok(es) => es
+		.Err(e) => return .Err(SsgError.New(.Io, "failed to list dir: " + e.message))
+	}
+	entries.Sort()
+	for name in entries {
+		if name == "." || name == ".." { continue }
+		if name.Contains("\\") || name.Contains("/") {
+			return .Err(SsgError.New(.UnsafePath, "invalid entry name: " + name))
+		}
+		let childRel = if relSub.Len() == 0 { name } else { relSub + "/" + name }
+		let childFull = JoinUnderRoot(rootDir, childRel)
+		let meta = match fs.Lstat(childFull) {
+			.Ok(m) => m
+			.Err(e) => return .Err(SsgError.New(.Io, "failed to lstat entry " + childRel + ": " + e.message))
+		}
+		if meta.isSymlink {
+			return .Err(SsgError.New(.UnsafePath, "symlink entry rejected: " + childRel))
+		}
+		if meta.isDir {
+			try WalkSafeDir(rootDir, childRel, var outFiles, maxEntries, depth + 1)
+		} else if meta.isFile {
+			if outFiles.Len() >= maxEntries {
+				return .Err(SsgError.New(.LimitExceeded, "entry count exceeds limit of " + maxEntries.ToString()))
+			}
+			outFiles.Push(childRel)
+		}
+	}
+	.Ok(.())
+}
