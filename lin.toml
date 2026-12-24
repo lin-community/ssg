@@ -1,6 +1,6 @@
 [package]
 name = "ssg"
-version = "0.1.1"
+version = "0.1.2"
 lin = ">=0.21.0"
 entry = "src"
 description = "Pure-Lin static site generator with TOML/YAML frontmatter, Markdown + syntax highlighting, grove.tmpl layouts, incremental builds, symlink-safe IO, and RSS 2.0 / Atom 1.0 / Sitemap feeds."
@@ -9,5 +9,5 @@ license = "Apache-2.0"
 
 [dependencies]
 "lin-community/markdown" = ">=0.1.4"
-"lin-community/grove" = ">=0.3.2"
-"lin-community/highlight" = ">=0.1.0"
+"lin-community/grove" = ">=0.6.0"
+"lin-community/highlight" = ">=0.2.0"

@@ -45,7 +45,13 @@ fun RenderBlocksWithHighlight(sb: StringBuilder, blocks: List[markdown.Block], m
 				let lang = FirstInfoWord(info)
 				let html = match highlight.HighlightHtml(lang, code, hlOpts) {
 					.Ok(h) => h
-					.Err(e) => return .Err(SsgError.New(.LimitExceeded, "syntax highlight failed: " + e))
+					.Err(e) => {
+						let kind = match e.kind {
+							.InvalidConfig => SsgErrorKind.InvalidConfig
+							.LimitExceeded => SsgErrorKind.LimitExceeded
+						}
+						return .Err(SsgError.New(kind, "syntax highlight failed: " + e.ToString()))
+					}
 				}
 				sb.Append(html)
 				sb.AppendByte(b'\n')
