@@ -6,7 +6,9 @@ import std.strings
 
 fun FirstInfoWord(info: String) -> String {
 	let t = info.Trim()
-	if t.Len() == 0 { return "" }
+	if t.Len() == 0 {
+		return ""
+	}
 	let bs = t.Bytes()
 	var i: I64 = 0
 	for i < bs.Len() && bs[i] != b' ' && bs[i] != b'\t' {
@@ -27,18 +29,27 @@ fun IsTightList(items: List[markdown.ListItem]) -> Bool {
 					_ => .()
 				}
 			}
-			if paraCount > 1 { return false }
+			if paraCount > 1 {
+				return false
+			}
 		}
 	}
 	true
 }
 
 fun CheckboxHtml(checked: Bool) -> String {
-	if checked { return "<input type=\"checkbox\" checked disabled> " }
-	"<input type=\"checkbox\" disabled> "
+	if checked {
+		return #"<input type="checkbox" checked disabled> "#
+	}
+	#"<input type="checkbox" disabled> "#
 }
 
-fun RenderBlocksWithHighlight(sb: StringBuilder, blocks: List[markdown.Block], mdOpts: markdown.RenderOptions, hlOpts: highlight.HighlightOptions) -> Unit ! SsgError {
+fun RenderBlocksWithHighlight(
+	sb: StringBuilder,
+	blocks: List[markdown.Block],
+	mdOpts: markdown.RenderOptions,
+	hlOpts: highlight.HighlightOptions,
+) -> Unit ! SsgError {
 	for blk in blocks {
 		match blk {
 			.CodeBlock(info, code) => {
@@ -187,7 +198,7 @@ pub fun DefaultThemeCss() -> String {
 	sb.Append(":root{--ssg-primary:#0EA5E9;--ssg-accent:#06B6D4;--ssg-bg:#F8FAFC;--ssg-surface:#FFFFFF;--ssg-border:#E2E8F0;--ssg-text:#0F172A;--ssg-muted:#64748B;--ssg-th:#F1F5F9;--ssg-zebra:#F8FAFC;--ssg-ok:#10B981;--ssg-warn:#F59E0B;--ssg-err:#F43F5E}\n")
 	sb.Append("@media (prefers-color-scheme:dark){:root{--ssg-primary:#38BDF8;--ssg-accent:#22D3EE;--ssg-bg:#0B1220;--ssg-surface:#0F172A;--ssg-border:#1E293B;--ssg-text:#F1F5F9;--ssg-muted:#94A3B8;--ssg-th:#162033;--ssg-zebra:#111A2C;--ssg-ok:#34D399;--ssg-warn:#FBBF24;--ssg-err:#FB7185}}\n")
 	sb.Append("*{box-sizing:border-box}\n")
-	sb.Append("body{margin:0;background:var(--ssg-bg);color:var(--ssg-text);font-family:-apple-system,BlinkMacSystemFont,\"Segoe UI\",Roboto,\"PingFang SC\",\"Microsoft YaHei\",sans-serif;line-height:1.45;-webkit-font-smoothing:antialiased}\n")
+	sb.Append(#"body{margin:0;background:var(--ssg-bg);color:var(--ssg-text);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,"PingFang SC","Microsoft YaHei",sans-serif;line-height:1.45;-webkit-font-smoothing:antialiased}\#n"#)
 	sb.Append(".ssg-shell{max-width:864px;margin:0 auto;padding:32px 24px 64px}\n")
 	sb.Append(".ssg-header{display:flex;align-items:center;justify-content:space-between;gap:16px;padding-bottom:16px;margin-bottom:24px;border-bottom:1px solid var(--ssg-border)}\n")
 	sb.Append(".ssg-brand{font-size:18px;font-weight:700;color:var(--ssg-text);text-decoration:none}\n")
@@ -218,9 +229,52 @@ pub fun DefaultThemeCss() -> String {
 }
 
 fun DefaultPageTemplate() -> String {
-	"<!DOCTYPE html>\n" + "<html lang=\"en\">\n" + "<head>\n" + "  <meta charset=\"utf-8\">\n" + "  <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n" + "  <title>{{ title }} — {{ site_title }}</title>\n" + "  <link rel=\"stylesheet\" href=\"{{ base_url }}/assets/style.css\">\n" + "  <link rel=\"alternate\" type=\"application/rss+xml\" title=\"{{ site_title }} RSS\" href=\"{{ base_url }}/rss.xml\">\n" + "  <link rel=\"alternate\" type=\"application/atom+xml\" title=\"{{ site_title }} Atom\" href=\"{{ base_url }}/atom.xml\">\n" + "</head>\n" + "<body>\n" + "  <div class=\"ssg-shell\">\n" + "    <header class=\"ssg-header\">\n" + "      <a class=\"ssg-brand\" href=\"{{ base_url }}/\">{{ site_title }}</a>\n" + "      <nav class=\"ssg-nav\">\n" + "        <a href=\"{{ base_url }}/rss.xml\">RSS</a>\n" + "        <a href=\"{{ base_url }}/atom.xml\">Atom</a>\n" + "        <a href=\"{{ base_url }}/sitemap.xml\">Sitemap</a>\n" + "      </nav>\n" + "    </header>\n" + "    <main>\n" + "      <article class=\"ssg-card\">\n" + "        <h1>{{ title }}</h1>\n" + "        {% if date || tags %}<div class=\"ssg-meta\">{% if date %}<span>{{ date }}</span>{% endif %}{% for tag in tags %}<span class=\"ssg-tag\">{{ tag }}</span>{% endfor %}</div>{% endif %}\n" + "        <div class=\"ssg-content\">\n" + "{{ content | safe }}\n" + "        </div>\n" + "      </article>\n" + "    </main>\n" + "    <footer class=\"ssg-footer\">\n" + "      <span>{{ site_description }}</span>\n" + "      <span>{{ site_title }}</span>\n" + "    </footer>\n" + "  </div>\n" + "</body>\n" + "</html>\n"
+	"<!DOCTYPE html>\n" + #"<html lang="en">\#n"# + "<head>\n" +
+		#"  <meta charset="utf-8">\#n"# +
+		#"  <meta name="viewport" content="width=device-width,initial-scale=1">\#n"# +
+		"  <title>{{ title }} — {{ site_title }}</title>\n" +
+		#"  <link rel="stylesheet" href="{{ base_url }}/assets/style.css">\#n"# +
+		#"  <link rel="alternate" type="application/rss+xml" title="{{ site_title }} RSS" href="{{ base_url }}/rss.xml">\#n"# +
+		#"  <link rel="alternate" type="application/atom+xml" title="{{ site_title }} Atom" href="{{ base_url }}/atom.xml">\#n"# +
+		"</head>\n" + "<body>\n" + #"  <div class="ssg-shell">\#n"# +
+		#"    <header class="ssg-header">\#n"# +
+		#"      <a class="ssg-brand" href="{{ base_url }}/">{{ site_title }}</a>\#n"# +
+		#"      <nav class="ssg-nav">\#n"# +
+		#"        <a href="{{ base_url }}/rss.xml">RSS</a>\#n"# +
+		#"        <a href="{{ base_url }}/atom.xml">Atom</a>\#n"# +
+		#"        <a href="{{ base_url }}/sitemap.xml">Sitemap</a>\#n"# + "      </nav>\n" +
+		"    </header>\n" + "    <main>\n" + #"      <article class="ssg-card">\#n"# +
+		"        <h1>{{ title }}</h1>\n" +
+		#"        {% if date || tags %}<div class="ssg-meta">{% if date %}<span>{{ date }}</span>{% endif %}{% for tag in tags %}<span class="ssg-tag">{{ tag }}</span>{% endfor %}</div>{% endif %}\#n"# +
+		#"        <div class="ssg-content">\#n"# + "{{ content | safe }}\n" + "        </div>\n" +
+		"      </article>\n" + "    </main>\n" + #"    <footer class="ssg-footer">\#n"# +
+		"      <span>{{ site_description }}</span>\n" + "      <span>{{ site_title }}</span>\n" +
+		"    </footer>\n" + "  </div>\n" + "</body>\n" + "</html>\n"
 }
 
 fun DefaultIndexTemplate() -> String {
-	"<!DOCTYPE html>\n" + "<html lang=\"en\">\n" + "<head>\n" + "  <meta charset=\"utf-8\">\n" + "  <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\n" + "  <title>{{ site_title }}</title>\n" + "  <link rel=\"stylesheet\" href=\"{{ base_url }}/assets/style.css\">\n" + "  <link rel=\"alternate\" type=\"application/rss+xml\" title=\"{{ site_title }} RSS\" href=\"{{ base_url }}/rss.xml\">\n" + "  <link rel=\"alternate\" type=\"application/atom+xml\" title=\"{{ site_title }} Atom\" href=\"{{ base_url }}/atom.xml\">\n" + "</head>\n" + "<body>\n" + "  <div class=\"ssg-shell\">\n" + "    <header class=\"ssg-header\">\n" + "      <a class=\"ssg-brand\" href=\"{{ base_url }}/\">{{ site_title }}</a>\n" + "      <nav class=\"ssg-nav\">\n" + "        <a href=\"{{ base_url }}/rss.xml\">RSS</a>\n" + "        <a href=\"{{ base_url }}/atom.xml\">Atom</a>\n" + "        <a href=\"{{ base_url }}/sitemap.xml\">Sitemap</a>\n" + "      </nav>\n" + "    </header>\n" + "    <main class=\"ssg-list\">\n" + "      {% for post in posts %}\n" + "      <article class=\"ssg-card\">\n" + "        <a class=\"ssg-post-link\" href=\"{{ post.url }}\">{{ post.title }}</a>\n" + "        {% if post.date %}<div class=\"ssg-meta\"><span>{{ post.date }}</span>{% for tag in post.tags %}<span class=\"ssg-tag\">{{ tag }}</span>{% endfor %}</div>{% endif %}\n" + "        {% if post.summary %}<p class=\"ssg-summary\">{{ post.summary }}</p>{% endif %}\n" + "      </article>\n" + "      {% else %}\n" + "      <div class=\"ssg-card\"><p class=\"ssg-summary\">No pages yet.</p></div>\n" + "      {% endfor %}\n" + "    </main>\n" + "    <footer class=\"ssg-footer\">\n" + "      <span>{{ site_description }}</span>\n" + "      <span>{{ site_title }}</span>\n" + "    </footer>\n" + "  </div>\n" + "</body>\n" + "</html>\n"
+	"<!DOCTYPE html>\n" + #"<html lang="en">\#n"# + "<head>\n" +
+		#"  <meta charset="utf-8">\#n"# +
+		#"  <meta name="viewport" content="width=device-width,initial-scale=1">\#n"# +
+		"  <title>{{ site_title }}</title>\n" +
+		#"  <link rel="stylesheet" href="{{ base_url }}/assets/style.css">\#n"# +
+		#"  <link rel="alternate" type="application/rss+xml" title="{{ site_title }} RSS" href="{{ base_url }}/rss.xml">\#n"# +
+		#"  <link rel="alternate" type="application/atom+xml" title="{{ site_title }} Atom" href="{{ base_url }}/atom.xml">\#n"# +
+		"</head>\n" + "<body>\n" + #"  <div class="ssg-shell">\#n"# +
+		#"    <header class="ssg-header">\#n"# +
+		#"      <a class="ssg-brand" href="{{ base_url }}/">{{ site_title }}</a>\#n"# +
+		#"      <nav class="ssg-nav">\#n"# +
+		#"        <a href="{{ base_url }}/rss.xml">RSS</a>\#n"# +
+		#"        <a href="{{ base_url }}/atom.xml">Atom</a>\#n"# +
+		#"        <a href="{{ base_url }}/sitemap.xml">Sitemap</a>\#n"# + "      </nav>\n" +
+		"    </header>\n" + #"    <main class="ssg-list">\#n"# + "      {% for post in posts %}\n" +
+		#"      <article class="ssg-card">\#n"# +
+		#"        <a class="ssg-post-link" href="{{ post.url }}">{{ post.title }}</a>\#n"# +
+		#"        {% if post.date %}<div class="ssg-meta"><span>{{ post.date }}</span>{% for tag in post.tags %}<span class="ssg-tag">{{ tag }}</span>{% endfor %}</div>{% endif %}\#n"# +
+		#"        {% if post.summary %}<p class="ssg-summary">{{ post.summary }}</p>{% endif %}\#n"# +
+		"      </article>\n" + "      {% else %}\n" +
+		#"      <div class="ssg-card"><p class="ssg-summary">No pages yet.</p></div>\#n"# +
+		"      {% endfor %}\n" + "    </main>\n" + #"    <footer class="ssg-footer">\#n"# +
+		"      <span>{{ site_description }}</span>\n" + "      <span>{{ site_title }}</span>\n" +
+		"    </footer>\n" + "  </div>\n" + "</body>\n" + "</html>\n"
 }

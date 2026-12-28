@@ -102,7 +102,7 @@ fun MustRead(t: ^testing.Test, p: String) -> String {
 
 @Test
 fun TestConcurrentRenderAndFeedsRace(t: ^testing.Test) {
-	var tasks: List[Task[I64]] = []
+	let tasks: List[Task[I64]] = []
 	var w: I64 = 0
 	for w < 4 {
 		let wid = w
@@ -115,14 +115,23 @@ fun TestConcurrentRenderAndFeedsRace(t: ^testing.Test) {
 				title: "Race Site " + wid.ToString()
 				description: "Lin & XML <test>"
 			}
-			var items: List[FeedItem] = []
+			let items: List[FeedItem] = []
 			items.Push(FeedItem{
 				title: "Post " + wid.ToString()
 				link: "/post-" + wid.ToString() + "/"
 				summary: "Summary <ok> & 'fine'"
 				publishedRfc3339: "2026-12-23T12:00:00Z"
 			})
-			let sampleDoc = "---\ntitle: \"Hello " + wid.ToString() + "\"\nslug: hello-" + wid.ToString() + "\ntags: [lin, ssg]\n---\n\n```lin\npub fun Add(a: I64, b: I64) -> I64 { a + b }\n```\n"
+			let sampleDoc = "---\ntitle: \"Hello " + wid.ToString() + "\"\nslug: hello-" + wid.ToString() + """
+
+				tags: [lin, ssg]
+				---
+
+				```lin
+				pub fun Add(a: I64, b: I64) -> I64 { a + b }
+				```
+
+				"""
 			var i: I64 = 0
 			for i < 200 {
 				var stepOk = true
@@ -199,7 +208,7 @@ fun TestParseFrontmatterYamlAndToml(t: ^testing.Test) {
 	// YAML with CRLF, block tags, escaped quote, description alias
 	let yamlDoc = "---\r\ntitle: \"Lin \\\"SSG\\\" 静态站\"\r\nslug: lin-ssg\r\ndate: 2026-12-23\r\ndescription: \"纯 Lin 构建\"\r\ntags:\r\n  - lin\r\n  - 'ssg'\r\n  - 博客 # inline comment\r\n---\r\n# 标题\r\n正文\r\n"
 	let yp = UnwrapParsed(t, ParseFrontmatter(yamlDoc), "yaml")
-	t.Equal(yp.meta.title, "Lin \"SSG\" 静态站", "yaml title unescaped")
+	t.Equal(yp.meta.title, #"Lin "SSG" 静态站"#, "yaml title unescaped")
 	t.Equal(yp.meta.slug, "lin-ssg", "yaml slug")
 	t.Equal(yp.meta.date, "2026-12-23", "yaml date")
 	t.Equal(yp.meta.summary, "纯 Lin 构建", "yaml description alias")
@@ -241,13 +250,39 @@ fun TestParseFrontmatterYamlAndToml(t: ^testing.Test) {
 
 @Test
 fun TestMarkdownHighlightAndXssSafety(t: ^testing.Test) {
-	let md = "# 代码示例\n\n```lin\npub fun Hello() -> String {\n\t\"<script>alert(1)</script>\"\n}\n```\n\n> ```python\n> def f():\n>     return 42\n> ```\n\n- item\n\n  ```json\n  {\"ok\": true}\n  ```\n"
+	let md = """
+		# 代码示例
+
+		```lin
+		pub fun Hello() -> String {
+			"<script>alert(1)</script>"
+		}
+		```
+
+		> ```python
+		> def f():
+		>     return 42
+		> ```
+
+		- item
+
+		  ```json
+		  {"ok": true}
+		  ```
+
+		"""
 	let html = UnwrapStr(t, RenderMarkdownWithHighlight(md, .LinCyanLight, 65536), "md highlight")
-	t.Assert(html.Contains("<span class=\"hl-kw\">pub</span>"), "lin keyword highlighted")
+	t.Assert(html.Contains(#"<span class="hl-kw">pub</span>"#), "lin keyword highlighted")
 	t.Assert(html.Contains("&lt;script&gt;alert(1)&lt;/script&gt;"), "script escaped in code block")
 	t.Assert(!html.Contains("<script>"), "no raw script tag")
-	t.Assert(html.Contains("<blockquote>") && html.Contains("<span class=\"hl-kw\">def</span>"), "nested blockquote code highlighted")
-	t.Assert(html.Contains("<li>") && html.Contains("<span class=\"hl-str\">&quot;ok&quot;</span>"), "nested list code highlighted")
+	t.Assert(
+		html.Contains("<blockquote>") && html.Contains(#"<span class="hl-kw">def</span>"#),
+		"nested blockquote code highlighted",
+	)
+	t.Assert(
+		html.Contains("<li>") && html.Contains(#"<span class="hl-str">&quot;ok&quot;</span>"#),
+		"nested list code highlighted",
+	)
 }
 
 @Test
@@ -260,8 +295,36 @@ fun TestBuildSiteIncrementalChineseAndThemeCss(t: ^testing.Test) {
 	MustMkdir(t, contentDir)
 	MustMkdir(t, staticDir)
 
-	let post1 = "---\ntitle: \"你好 Lin 静态站\"\nslug: hello-lin\ndate: 2026-12-23\nsummary: \"测试 & <转义>\"\ntags: [\"lin\", \"教程\"]\n---\n\n# 欢迎\n\n```lin\npub fun Main() { let x = 42 }\n```\n"
-	let post2 = "+++\ntitle = \"Second Note\"\nslug = \"second-note\"\ndate = \"2026-12-22\"\nsummary = \"TOML metadata\"\ntags = [\"ssg\"]\n+++\n\n| Key | Value |\n| --- | --- |\n| Lang | Lin |\n"
+	let post1 = """
+		---
+		title: "你好 Lin 静态站"
+		slug: hello-lin
+		date: 2026-12-23
+		summary: "测试 & <转义>"
+		tags: ["lin", "教程"]
+		---
+
+		# 欢迎
+
+		```lin
+		pub fun Main() { let x = 42 }
+		```
+
+		"""
+	let post2 = """
+		+++
+		title = "Second Note"
+		slug = "second-note"
+		date = "2026-12-22"
+		summary = "TOML metadata"
+		tags = ["ssg"]
+		+++
+
+		| Key | Value |
+		| --- | --- |
+		| Lang | Lin |
+
+		"""
 	MustWrite(t, path.Path.New(contentDir).Join("hello.md").AsString(), post1)
 	MustWrite(t, path.Path.New(contentDir).Join("second.md").AsString(), post2)
 	MustWrite(t, path.Path.New(staticDir).Join("robots.txt").AsString(), "User-agent: *\nAllow: /\n")
@@ -312,7 +375,7 @@ fun TestBuildSiteIncrementalChineseAndThemeCss(t: ^testing.Test) {
 	t.Assert(!rss.Contains("<转义>"), "no raw angle bracket in rss")
 
 	let atom = MustRead(t, path.Path.New(outDir).Join("atom.xml").AsString())
-	t.Assert(atom.Contains("xmlns=\"http://www.w3.org/2005/Atom\""), "atom namespace")
+	t.Assert(atom.Contains(#"xmlns="http://www.w3.org/2005/Atom""#), "atom namespace")
 	t.Assert(atom.Contains("2026-12-23T00:00:00Z"), "atom rfc3339 date")
 
 	let sitemap = MustRead(t, path.Path.New(outDir).Join("sitemap.xml").AsString())
@@ -349,19 +412,27 @@ fun TestCustomGroveTemplateLayout(t: ^testing.Test) {
 	let outDir = path.Path.New(root).Join("out").AsString()
 	MustMkdir(t, tmplDir)
 
-	MustWrite(t, path.Path.New(tmplDir).Join("page.html").AsString(), "<custom data-site=\"{{ site_title }}\"><h1>{{ title }}</h1>{{ content | safe }}</custom>")
-	MustWrite(t, path.Path.New(srcDir).Join("about.md").AsString(), "---\ntitle: \"A & <B>\"\nslug: about\n---\n\nHello **world**.")
+	MustWrite(
+		t,
+		path.Path.New(tmplDir).Join("page.html").AsString(),
+		#"<custom data-site="{{ site_title }}"><h1>{{ title }}</h1>{{ content | safe }}</custom>"#,
+	)
+	MustWrite(
+		t,
+		path.Path.New(srcDir).Join("about.md").AsString(),
+		#"---\#ntitle: "A & <B>"\#nslug: about\#n---\#n\#nHello **world**."#,
+	)
 
 	let cfg = SiteConfig{
 		srcDir: srcDir
 		outDir: outDir
 		baseUrl: "https://example.org"
-		title: "My \"Site\""
+		title: #"My "Site""#
 	}
 	let rep = UnwrapBuild(t, BuildSite(cfg), "custom tmpl")
 	t.Equal(rep.pagesBuilt, 1, "1 page built with custom template")
 	let html = MustRead(t, path.Path.New(outDir).Join("about/index.html").AsString())
-	t.Assert(html.Contains("<custom data-site=\"My &quot;Site&quot;\">"), "custom template escaped site_title")
+	t.Assert(html.Contains(#"<custom data-site="My &quot;Site&quot;">"#), "custom template escaped site_title")
 	t.Assert(html.Contains("<h1>A &amp; &lt;B&gt;</h1>"), "custom template escaped title")
 	t.Assert(html.Contains("<strong>world</strong>"), "rendered markdown passed safely")
 }
@@ -373,25 +444,28 @@ fun TestFeedsXmlEscapingAndControlChars(t: ^testing.Test) {
 		outDir: "out"
 		baseUrl: "https://example.com"
 		title: "A & B <C>"
-		description: "\"quoted\" & 'single'"
+		description: #""quoted" & 'single'"#
 	}
 	let rawCtrlBytes: List[U8] = [65, 1, 2, 66]
 	let rawCtrl = String.FromBytes(rawCtrlBytes.AsSlice())
-	var items: List[FeedItem] = []
+	let items: List[FeedItem] = []
 	items.Push(FeedItem{
-		title: rawCtrl + " <tag> & \"q\""
+		title: rawCtrl + #" <tag> & "q""#
 		link: "/posts/a?x=1&y=2"
 		summary: "it's <safe> & valid"
 		publishedRfc3339: "2026-12-23T10:00:00Z"
 	})
 	let rss = UnwrapStr(t, RenderRss2(cfg, items), "rss escape")
-	t.Assert(rss.Contains("<title>AB &lt;tag&gt; &amp; &quot;q&quot;</title>"), "rss item escaped and control chars stripped")
+	t.Assert(
+		rss.Contains("<title>AB &lt;tag&gt; &amp; &quot;q&quot;</title>"),
+		"rss item escaped and control chars stripped",
+	)
 	t.Assert(rss.Contains("?x=1&amp;y=2"), "rss query ampersand escaped")
 	t.Assert(rss.Contains("it&apos;s &lt;safe&gt; &amp; valid"), "rss apostrophe escaped")
 
 	let atom = UnwrapStr(t, RenderAtom(cfg, items), "atom escape")
 	t.Assert(atom.Contains("<subtitle>&quot;quoted&quot; &amp; &apos;single&apos;</subtitle>"), "atom subtitle escaped")
-	t.Assert(atom.Contains("href=\"https://example.com/posts/a?x=1&amp;y=2\""), "atom link attr escaped")
+	t.Assert(atom.Contains(#"href="https://example.com/posts/a?x=1&amp;y=2""#), "atom link attr escaped")
 
 	let sm = UnwrapStr(t, RenderSitemap("https://example.com/", ["/", "/a?x=1&y=2", "guide/"]), "sitemap")
 	t.Assert(sm.Contains("<loc>https://example.com/</loc>"), "sitemap root")
@@ -411,7 +485,9 @@ fun TestAdversarialPathsAndSlugs(t: ^testing.Test) {
 	MustMkdir(t, srcDir)
 	MustMkdir(t, outDir)
 
-	let badSlugs = ["../escape", "/etc/passwd", "a/../../b", "foo\\bar", "C:evil", "a?b", "a#b", "has space"]
+	let badSlugs = [
+		"../escape", "/etc/passwd", "a/../../b", "foo\\bar", "C:evil", "a?b", "a#b", "has space",
+	]
 	for s in badSlugs {
 		match ValidateSlug(s) {
 			.Ok(_) => t.Fail("expected UnsafePath for slug: " + s)
@@ -440,12 +516,17 @@ fun TestAdversarialPathsAndSlugs(t: ^testing.Test) {
 @Test
 fun TestAdversarialFrontmatterAndFeeds(t: ^testing.Test) {
 	ExpectFmErrKind(t, ParseFrontmatter("---\ntitle: unclosed"), .InvalidFrontmatter, "unclosed yaml")
-	ExpectFmErrKind(t, ParseFrontmatter("+++\ntitle = \"unclosed\"\n"), .InvalidFrontmatter, "unclosed toml")
+	ExpectFmErrKind(t, ParseFrontmatter(#"+++\#ntitle = "unclosed"\#n"#), .InvalidFrontmatter, "unclosed toml")
 	ExpectFmErrKind(t, ParseFrontmatter("---\nbadline\n---\n"), .InvalidFrontmatter, "yaml missing colon")
 	ExpectFmErrKind(t, ParseFrontmatter("+++\nbadline\n+++\n"), .InvalidFrontmatter, "toml missing equals")
-	ExpectFmErrKind(t, ParseFrontmatter("+++\ntitle = \"a\\z\"\n+++\n"), .InvalidFrontmatter, "toml bad escape")
-	ExpectFmErrKind(t, ParseFrontmatter("+++\ntags = [\"a\"\n+++\n"), .InvalidFrontmatter, "toml unclosed array")
-	ExpectFmErrKind(t, ParseFrontmatter("---\ntitle: \"unterminated\n---\n"), .InvalidFrontmatter, "yaml unclosed quote")
+	ExpectFmErrKind(t, ParseFrontmatter(#"+++\#ntitle = "a\z"\#n+++\#n"#), .InvalidFrontmatter, "toml bad escape")
+	ExpectFmErrKind(t, ParseFrontmatter(#"+++\#ntags = ["a"\#n+++\#n"#), .InvalidFrontmatter, "toml unclosed array")
+	ExpectFmErrKind(
+		t,
+		ParseFrontmatter("---\ntitle: \"unterminated\n---\n"),
+		.InvalidFrontmatter,
+		"yaml unclosed quote",
+	)
 
 	// Unsafe feed links
 	let cfg = SiteConfig{
@@ -454,46 +535,80 @@ fun TestAdversarialFrontmatterAndFeeds(t: ^testing.Test) {
 		baseUrl: "https://example.com"
 		title: "T"
 	}
-	ExpectStrErrKind(t, RenderRss2(cfg, [FeedItem{
-		title: "x"
-		link: "javascript:alert(1)"
-		summary: ""
-		publishedRfc3339: ""
-	}]), .UnsafePath, "rss javascript scheme")
-	ExpectStrErrKind(t, RenderAtom(cfg, [FeedItem{
-		title: "x"
-		link: "data:text/html,hi"
-		summary: ""
-		publishedRfc3339: ""
-	}]), .UnsafePath, "atom data scheme")
+	ExpectStrErrKind(
+		t,
+		RenderRss2(cfg, [
+			FeedItem{
+				title: "x"
+				link: "javascript:alert(1)"
+				summary: ""
+				publishedRfc3339: ""
+			},
+		]),
+		.UnsafePath,
+		"rss javascript scheme",
+	)
+	ExpectStrErrKind(
+		t,
+		RenderAtom(cfg, [
+			FeedItem{
+				title: "x"
+				link: "data:text/html,hi"
+				summary: ""
+				publishedRfc3339: ""
+			},
+		]),
+		.UnsafePath,
+		"atom data scheme",
+	)
 	ExpectStrErrKind(t, RenderSitemap("https://example.com", ["../secret"]), .UnsafePath, "sitemap traversal")
 
 	// Invalid config
-	ExpectErrKind(t, BuildSite(SiteConfig{
-		srcDir: ""
-		outDir: "o"
-		baseUrl: "https://a.com"
-		title: "T"
-	}), .InvalidConfig, "empty srcDir")
-	ExpectErrKind(t, BuildSite(SiteConfig{
-		srcDir: "s"
-		outDir: ""
-		baseUrl: "https://a.com"
-		title: "T"
-	}), .InvalidConfig, "empty outDir")
-	ExpectErrKind(t, BuildSite(SiteConfig{
-		srcDir: "s"
-		outDir: "o"
-		baseUrl: "ftp://a.com"
-		title: "T"
-	}), .InvalidConfig, "ftp baseUrl")
-	ExpectErrKind(t, BuildSite(SiteConfig{
-		srcDir: "s"
-		outDir: "o"
-		baseUrl: "https://a.com"
-		title: "T"
-		limits: SsgLimits{ maxPages: -1 }
-	}), .InvalidConfig, "negative maxPages")
+	ExpectErrKind(
+		t,
+		BuildSite(SiteConfig{
+			srcDir: ""
+			outDir: "o"
+			baseUrl: "https://a.com"
+			title: "T"
+		}),
+		.InvalidConfig,
+		"empty srcDir",
+	)
+	ExpectErrKind(
+		t,
+		BuildSite(SiteConfig{
+			srcDir: "s"
+			outDir: ""
+			baseUrl: "https://a.com"
+			title: "T"
+		}),
+		.InvalidConfig,
+		"empty outDir",
+	)
+	ExpectErrKind(
+		t,
+		BuildSite(SiteConfig{
+			srcDir: "s"
+			outDir: "o"
+			baseUrl: "ftp://a.com"
+			title: "T"
+		}),
+		.InvalidConfig,
+		"ftp baseUrl",
+	)
+	ExpectErrKind(
+		t,
+		BuildSite(SiteConfig{
+			srcDir: "s"
+			outDir: "o"
+			baseUrl: "https://a.com"
+			title: "T"
+			limits: SsgLimits{ maxPages: -1 }
+		}),
+		.InvalidConfig,
+		"negative maxPages",
+	)
 	ExpectStrErrKind(t, RenderSitemap("not-a-url", ["/"]), .InvalidConfig, "invalid sitemap baseUrl")
 }
 
@@ -584,7 +699,9 @@ fun TestStressBuildFortyPagesAndIncrementalSkip(t: ^testing.Test) {
 	var i: I64 = 0
 	for i < 40 {
 		let name = "post-" + i.ToString() + ".md"
-		let doc = "---\ntitle: \"Article " + i.ToString() + " 中文\"\nslug: article-" + i.ToString() + "\ndate: 2026-12-01\nsummary: \"Summary #" + i.ToString() + "\"\ntags: [lin, ssg]\n---\n\n```lin\nlet n = " + i.ToString() + "\n```\n"
+		let doc = "---\ntitle: \"Article " + i.ToString() + " 中文\"\nslug: article-" + i.ToString() +
+			"\ndate: 2026-12-01\nsummary: \"Summary #" + i.ToString() +
+			"\"\ntags: [lin, ssg]\n---\n\n```lin\nlet n = " + i.ToString() + "\n```\n"
 		MustWrite(t, path.Path.New(srcDir).Join(name).AsString(), doc)
 		i += 1
 	}

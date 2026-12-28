@@ -98,7 +98,9 @@ fun HasControlByte(s: String) -> Bool {
 	var i: I64 = 0
 	for i < bs.Len() {
 		let b = bs[i]
-		if b < 32 || b == 127 { return true }
+		if b < 32 || b == 127 {
+			return true
+		}
 		i += 1
 	}
 	false
@@ -133,7 +135,9 @@ fun ValidateBaseUrl(baseUrl: String) -> String ! SsgError {
 	for end > 0 && bs[end - 1] == b'/' {
 		end -= 1
 	}
-	if end == 0 { return .Err(SsgError.New(.InvalidConfig, "baseUrl is invalid")) }
+	if end == 0 {
+		return .Err(SsgError.New(.InvalidConfig, "baseUrl is invalid"))
+	}
 	.Ok(String.FromBytes(bs[0..end]))
 }
 

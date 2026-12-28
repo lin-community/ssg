@@ -5,7 +5,7 @@ import std.path
 import std.strings
 
 fun IsAsciiAlpha(b: U8) -> Bool {
-	b >= b'A' && b <= b'Z' || b >= b'a' && b <= b'z'
+	(b >= b'A' && b <= b'Z') || (b >= b'a' && b <= b'z')
 }
 
 /// Validates and normalizes a relative POSIX-style path (rejecting traversal,
@@ -33,9 +33,11 @@ fun NormalizeRelPath(raw: String) -> String ! SsgError {
 		return .Err(SsgError.New(.UnsafePath, "drive-qualified path is not allowed: " + raw))
 	}
 	let parts = raw.Split("/")
-	var clean: List[String] = []
+	let clean: List[String] = []
 	for seg in parts {
-		if seg.Len() == 0 || seg == "." { continue }
+		if seg.Len() == 0 || seg == "." {
+			continue
+		}
 		if seg == ".." {
 			return .Err(SsgError.New(.UnsafePath, "path traversal '..' is not allowed: " + raw))
 		}
@@ -125,7 +127,9 @@ fun EnsureSafeOutputPath(outDir: String, relPath: String) -> String ! SsgError {
 
 /// Ensures every directory component in `relDir` exists beneath `outDir` with zero symlinks.
 fun EnsureSafeDir(outDir: String, relDir: String) -> Unit ! SsgError {
-	if relDir.Len() == 0 { return .Ok(.()) }
+	if relDir.Len() == 0 {
+		return .Ok(.())
+	}
 	let norm = try NormalizeRelPath(relDir)
 	let parts = norm.Split("/")
 	var cur = path.Path.New(outDir)
@@ -278,22 +282,38 @@ fun ReadFileBytesSafe(root: String, relPath: String, maxBytes: I64) -> List[U8] 
 
 /// Recursively collects sorted relative file paths inside `rootDir`.
 /// Calls `fs.Lstat` on every entry and immediately rejects any symbolic link.
-fun WalkSafeDir(rootDir: String, relSub: String, var outFiles: List[String], maxEntries: I64, depth: I64) -> Unit ! SsgError {
+fun WalkSafeDir(
+	rootDir: String,
+	relSub: String,
+	var outFiles: List[String],
+	maxEntries: I64,
+	depth: I64,
+) -> Unit ! SsgError {
 	if depth > 64 {
 		return .Err(SsgError.New(.LimitExceeded, "directory nesting depth exceeded"))
 	}
-	let dirPath = if relSub.Len() == 0 { rootDir } else { JoinUnderRoot(rootDir, relSub) }
-	var entries = match fs.ListEntries(dirPath) {
+	let dirPath = if relSub.Len() == 0 {
+		rootDir
+	} else {
+		JoinUnderRoot(rootDir, relSub)
+	}
+	let entries = match fs.ListEntries(dirPath) {
 		.Ok(es) => es
 		.Err(e) => return .Err(SsgError.New(.Io, "failed to list dir: " + e.message))
 	}
 	entries.Sort()
 	for name in entries {
-		if name == "." || name == ".." { continue }
+		if name == "." || name == ".." {
+			continue
+		}
 		if name.Contains("\\") || name.Contains("/") {
 			return .Err(SsgError.New(.UnsafePath, "invalid entry name: " + name))
 		}
-		let childRel = if relSub.Len() == 0 { name } else { relSub + "/" + name }
+		let childRel = if relSub.Len() == 0 {
+			name
+		} else {
+			relSub + "/" + name
+		}
 		let childFull = JoinUnderRoot(rootDir, childRel)
 		let meta = match fs.Lstat(childFull) {
 			.Ok(m) => m

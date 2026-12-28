@@ -39,7 +39,7 @@ fun EmptyCache() -> BuildCache {
 
 fun JsonEscape(s: String) -> String {
 	let bs = s.Bytes()
-	var out = List[U8].WithCapacity(bs.Len() + 8)
+	let out = List[U8].WithCapacity(bs.Len() + 8)
 	var i: I64 = 0
 	for i < bs.Len() {
 		let b = bs[i]
@@ -76,8 +76,8 @@ fun AppendJsonString(sb: StringBuilder, s: String) {
 
 fun SerializeCache(cache: BuildCache) -> String {
 	let sb = StringBuilder.New()
-	sb.Append("{\"version\":1,\"pages\":{")
-	var pageKeys = cache.pages.Keys()
+	sb.Append(#"{"version":1,"pages":{"#)
+	let pageKeys = cache.pages.Keys()
 	pageKeys.Sort()
 	var pi: I64 = 0
 	for pi < pageKeys.Len() {
@@ -87,19 +87,19 @@ fun SerializeCache(cache: BuildCache) -> String {
 				sb.AppendByte(b',')
 			}
 			AppendJsonString(sb, k)
-			sb.Append(":{\"hash\":")
+			sb.Append(#":{"hash":"#)
 			AppendJsonString(sb, p.hash)
-			sb.Append(",\"outRel\":")
+			sb.Append(#","outRel":"#)
 			AppendJsonString(sb, p.outRel)
-			sb.Append(",\"title\":")
+			sb.Append(#","title":"#)
 			AppendJsonString(sb, p.title)
-			sb.Append(",\"slug\":")
+			sb.Append(#","slug":"#)
 			AppendJsonString(sb, p.slug)
-			sb.Append(",\"date\":")
+			sb.Append(#","date":"#)
 			AppendJsonString(sb, p.date)
-			sb.Append(",\"summary\":")
+			sb.Append(#","summary":"#)
 			AppendJsonString(sb, p.summary)
-			sb.Append(",\"tags\":[")
+			sb.Append(#","tags":["#)
 			var ti: I64 = 0
 			for ti < p.tags.Len() {
 				if ti > 0 {
@@ -112,8 +112,8 @@ fun SerializeCache(cache: BuildCache) -> String {
 		}
 		pi += 1
 	}
-	sb.Append("},\"files\":{")
-	var fileKeys = cache.files.Keys()
+	sb.Append(#"},"files":{"#)
+	let fileKeys = cache.files.Keys()
 	fileKeys.Sort()
 	var fi: I64 = 0
 	for fi < fileKeys.Len() {
@@ -132,7 +132,7 @@ fun SerializeCache(cache: BuildCache) -> String {
 	sb.Build()
 }
 
-fun JsonGetStr(obj: Map[String, json.JsonValue], key: String) -> ?String {
+fun JsonGetStr(obj: Map[String, json.Value], key: String) -> ?String {
 	match obj.Get(key) {
 		.Some(v) => match v {
 			.Str(s) => .Some(s)
@@ -142,8 +142,8 @@ fun JsonGetStr(obj: Map[String, json.JsonValue], key: String) -> ?String {
 	}
 }
 
-fun JsonGetStrList(obj: Map[String, json.JsonValue], key: String) -> List[String] {
-	var out: List[String] = []
+fun JsonGetStrList(obj: Map[String, json.Value], key: String) -> List[String] {
+	let out: List[String] = []
 	match obj.Get(key) {
 		.Some(v) => match v {
 			.Arr(xs) => {
@@ -166,12 +166,14 @@ fun LoadCache(outDir: String, maxBytes: I64) -> BuildCache {
 		.Ok(b) => b
 		.Err(_) => return EmptyCache()
 	}
-	if !exists { return EmptyCache() }
+	if !exists {
+		return EmptyCache()
+	}
 	let raw = match ReadFileBytesSafe(outDir, CACHE_FILE_NAME, maxBytes) {
 		.Ok(bs) => String.FromBytes(bs.AsSlice())
 		.Err(_) => return EmptyCache()
 	}
-	let parsed = match json.ParseWith(raw, json.ParseOptions{ allowDuplicateKeys: false; maxDepth: 16 }) {
+	let parsed = match json.ParseWith(raw, json.ParseConfig{ allowDuplicateKeys: false; maxDepth: 16 }) {
 		.Ok(v) => v
 		.Err(_) => return EmptyCache()
 	}
@@ -179,7 +181,7 @@ fun LoadCache(outDir: String, maxBytes: I64) -> BuildCache {
 		.Obj(m) => m
 		_ => return EmptyCache()
 	}
-	var cache = EmptyCache()
+	let cache = EmptyCache()
 	match root.Get("pages") {
 		.Some(pv) => match pv {
 			.Obj(pm) => {
@@ -269,10 +271,12 @@ fun IsMarkdownFile(rel: String) -> Bool {
 }
 
 fun DeriveSlug(relMd: String, fmSlug: String) -> String ! SsgError {
-	if fmSlug.Trim().Len() > 0 { return ValidateSlug(fmSlug) }
+	if fmSlug.Trim().Len() > 0 {
+		return ValidateSlug(fmSlug)
+	}
 	let stem = StripMdExt(relMd)
 	let parts = stem.Split("/")
-	var segs: List[String] = []
+	let segs: List[String] = []
 	for p in parts {
 		let s = markdown.Slugify(p)
 		if s.Len() > 0 {
@@ -284,17 +288,23 @@ fun DeriveSlug(relMd: String, fmSlug: String) -> String ! SsgError {
 			}
 		}
 	}
-	if segs.Len() == 0 { return .Ok("page") }
+	if segs.Len() == 0 {
+		return .Ok("page")
+	}
 	ValidateSlug(String.Join(segs.AsSlice(), "/"))
 }
 
 fun SlugToOutputPath(slug: String) -> String {
-	if slug == "index" { return "index.html" }
+	if slug == "index" {
+		return "index.html"
+	}
 	slug + "/index.html"
 }
 
 fun SlugToUrlPath(slug: String) -> String {
-	if slug == "index" { return "/" }
+	if slug == "index" {
+		return "/"
+	}
 	"/" + slug + "/"
 }
 
@@ -315,8 +325,12 @@ fun TryLoadTemplate(srcDir: String, name: String, maxBytes: I64, fallback: Strin
 fun ComparePageRecords(a: BuiltPageRecord, b: BuiltPageRecord) -> Bool {
 	// Returns true when `a` should appear before `b` (date desc, then slug asc).
 	if a.meta.date != b.meta.date {
-		if a.meta.date.Len() == 0 { return false }
-		if b.meta.date.Len() == 0 { return true }
+		if a.meta.date.Len() == 0 {
+			return false
+		}
+		if b.meta.date.Len() == 0 {
+			return true
+		}
 		return a.meta.date > b.meta.date
 	}
 	a.meta.slug < b.meta.slug
@@ -336,7 +350,14 @@ fun SortPageRecords(var pages: List[BuiltPageRecord]) {
 	}
 }
 
-fun WriteIfChanged(outDir: String, relPath: String, data: Slice[U8], prevCache: BuildCache, var nextCache: BuildCache, cacheKey: String) -> Bool ! SsgError {
+fun WriteIfChanged(
+	outDir: String,
+	relPath: String,
+	data: Slice[U8],
+	prevCache: BuildCache,
+	var nextCache: BuildCache,
+	cacheKey: String,
+) -> Bool ! SsgError {
 	let digest = hash.Sha256Hex(data)
 	let unchanged = match prevCache.files.Get(cacheKey) {
 		.Some(oldHash) => {
@@ -349,7 +370,9 @@ fun WriteIfChanged(outDir: String, relPath: String, data: Slice[U8], prevCache: 
 		.None => false
 	}
 	nextCache.files.Set(cacheKey, digest)
-	if unchanged { return .Ok(false) }
+	if unchanged {
+		return .Ok(false)
+	}
 	try WriteFileAtomicSafe(outDir, relPath, data)
 	.Ok(true)
 }
@@ -358,16 +381,30 @@ fun HasReservedDirPrefix(rel: String) -> Bool {
 	rel.StartsWith("templates/") || rel.StartsWith("layouts/") || rel.StartsWith("static/") || rel.StartsWith("assets/")
 }
 
-fun CopyAssetDir(srcDir: String, subDir: String, outDir: String, maxBytes: I64, maxFiles: I64, prevCache: BuildCache, var nextCache: BuildCache) -> I64 ! SsgError {
+fun CopyAssetDir(
+	srcDir: String,
+	subDir: String,
+	outDir: String,
+	maxBytes: I64,
+	maxFiles: I64,
+	prevCache: BuildCache,
+	var nextCache: BuildCache,
+) -> I64 ! SsgError {
 	let assetRoot = JoinUnderRoot(srcDir, subDir)
-	if !(try CheckRootDir(assetRoot, false)) { return .Ok(0) }
+	if !(try CheckRootDir(assetRoot, false)) {
+		return .Ok(0)
+	}
 	var files: List[String] = []
 	try WalkSafeDir(assetRoot, "", var files, maxFiles, 0)
 	var copied: I64 = 0
 	for rel in files {
 		let norm = try NormalizeRelPath(rel)
 		let data = try ReadFileBytesSafe(assetRoot, norm, maxBytes)
-		let outRel = if subDir == "assets" { "assets/" + norm } else { norm }
+		let outRel = if subDir == "assets" {
+			"assets/" + norm
+		} else {
+			norm
+		}
 		let wrote = try WriteIfChanged(outDir, outRel, data.AsSlice(), prevCache, var nextCache, "asset:" + outRel)
 		if wrote {
 			copied += 1
@@ -391,7 +428,11 @@ pub fun BuildSite(cfg: SiteConfig) -> BuildReport ! SsgError {
 
 	let maxPageBytes = cfg.limits.maxPageBytes
 	let maxPages = cfg.limits.maxPages
-	let tmplMax = if maxPageBytes > 1048576 { maxPageBytes } else { 1048576 }
+	let tmplMax = if maxPageBytes > 1048576 {
+		maxPageBytes
+	} else {
+		1048576
+	}
 	let tmplLim = glim.Limits{ maxBytes: tmplMax; maxDepth: 32 }
 
 	let pageTmplSrc = try TryLoadTemplate(cfg.srcDir, "page.html", maxPageBytes, DefaultPageTemplate())
@@ -413,13 +454,19 @@ pub fun BuildSite(cfg: SiteConfig) -> BuildReport ! SsgError {
 	// Discover Markdown content root (`src/content` if present, else `src`).
 	let contentSub = JoinUnderRoot(cfg.srcDir, "content")
 	let useContentDir = try CheckRootDir(contentSub, false)
-	let mdRoot = if useContentDir { contentSub } else { cfg.srcDir }
+	let mdRoot = if useContentDir {
+		contentSub
+	} else {
+		cfg.srcDir
+	}
 	var allEntries: List[String] = []
 	try WalkSafeDir(mdRoot, "", var allEntries, maxPages + 1024, 0)
 
-	var mdFiles: List[String] = []
+	let mdFiles: List[String] = []
 	for rel in allEntries {
-		if !useContentDir && HasReservedDirPrefix(rel) { continue }
+		if !useContentDir && HasReservedDirPrefix(rel) {
+			continue
+		}
 		if IsMarkdownFile(rel) {
 			mdFiles.Push(rel)
 		}
@@ -462,12 +509,18 @@ pub fun BuildSite(cfg: SiteConfig) -> BuildReport ! SsgError {
 			}
 			.None => .()
 		}
-		if skipped { continue }
+		if skipped {
+			continue
+		}
 
 		let rawText = String.FromBytes(rawBytes.AsSlice())
 		let parsed = try ParseFrontmatterWithLimit(rawText, maxPageBytes)
 		let slug = try DeriveSlug(relMd, parsed.meta.slug)
-		let title = if parsed.meta.title.Trim().Len() > 0 { parsed.meta.title } else { slug }
+		let title = if parsed.meta.title.Trim().Len() > 0 {
+			parsed.meta.title
+		} else {
+			slug
+		}
 		let meta = PageMeta{
 			title: title
 			slug: slug
@@ -488,7 +541,7 @@ pub fun BuildSite(cfg: SiteConfig) -> BuildReport ! SsgError {
 		ctx.SetStr("site_title", cfg.title)
 		ctx.SetStr("site_description", cfg.description)
 		ctx.SetStr("base_url", baseUrl)
-		var tagVals: List[tmpl.Value] = []
+		let tagVals: List[tmpl.Value] = []
 		for tg in meta.tags {
 			tagVals.Push(.Str(tg))
 		}
@@ -529,7 +582,7 @@ pub fun BuildSite(cfg: SiteConfig) -> BuildReport ! SsgError {
 
 	// Render default index.html if no content page claimed it.
 	if !hasIndexPage {
-		var postVals: List[tmpl.Value] = []
+		let postVals: List[tmpl.Value] = []
 		for rec in records {
 			let obj: Map[String, tmpl.Value] = [:]
 			obj.Set("title", .Str(rec.meta.title))
@@ -537,7 +590,7 @@ pub fun BuildSite(cfg: SiteConfig) -> BuildReport ! SsgError {
 			obj.Set("url", .Str(baseUrl + rec.urlPath))
 			obj.Set("date", .Str(rec.meta.date))
 			obj.Set("summary", .Str(rec.meta.summary))
-			var tgVals: List[tmpl.Value] = []
+			let tgVals: List[tmpl.Value] = []
 			for tg in rec.meta.tags {
 				tgVals.Push(.Str(tg))
 			}
@@ -557,8 +610,8 @@ pub fun BuildSite(cfg: SiteConfig) -> BuildReport ! SsgError {
 	}
 
 	// Generate RSS 2.0, Atom 1.0, and Sitemap 0.9.
-	var feedItems: List[FeedItem] = []
-	var sitemapPaths: List[String] = ["/"]
+	let feedItems: List[FeedItem] = []
+	let sitemapPaths: List[String] = ["/"]
 	for rec in records {
 		feedItems.Push(FeedItem{
 			title: rec.meta.title
@@ -589,7 +642,7 @@ pub fun BuildSite(cfg: SiteConfig) -> BuildReport ! SsgError {
 }
 
 fun WrapTmplValues(vals: List[tmpl.Value]) -> List[^tmpl.Value] {
-	var out: List[^tmpl.Value] = []
+	let out: List[^tmpl.Value] = []
 	for v in vals {
 		out.Push(box v)
 	}

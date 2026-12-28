@@ -39,11 +39,15 @@ fun AppendBytes(var dst: List[U8], src: Slice[U8]) {
 
 fun JoinBaseUrl(baseUrl: String, relPath: String) -> String {
 	let trimmed = relPath.Trim()
-	if trimmed.Len() == 0 || trimmed == "/" { return baseUrl + "/" }
+	if trimmed.Len() == 0 || trimmed == "/" {
+		return baseUrl + "/"
+	}
 	if trimmed.StartsWith("http://") || trimmed.StartsWith("https://") {
 		return trimmed
 	}
-	if trimmed.StartsWith("/") { return baseUrl + trimmed }
+	if trimmed.StartsWith("/") {
+		return baseUrl + trimmed
+	}
 	baseUrl + "/" + trimmed
 }
 
@@ -71,7 +75,9 @@ fun ValidateFeedLink(link: String) -> Unit ! SsgError {
 /// Converts a `YYYY-MM-DD` date into RFC 3339 midnight UTC, leaving existing RFC 3339 intact.
 fun NormalizeRfc3339(date: String) -> String {
 	let t = date.Trim()
-	if t.Len() == 0 { return "1970-01-01T00:00:00Z" }
+	if t.Len() == 0 {
+		return "1970-01-01T00:00:00Z"
+	}
 	if t.Len() == 10 && t.ByteAt(4) == b'-' && t.ByteAt(7) == b'-' {
 		return t + "T00:00:00Z"
 	}
@@ -89,8 +95,8 @@ pub fun RenderRss2(cfg: SiteConfig, items: List[FeedItem]) -> String ! SsgError 
 		return .Err(SsgError.New(.LimitExceeded, "feed item count exceeds maxPages"))
 	}
 	let sb = StringBuilder.New()
-	sb.Append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
-	sb.Append("<rss version=\"2.0\">\n")
+	sb.Append(#"<?xml version="1.0" encoding="UTF-8"?>\#n"#)
+	sb.Append(#"<rss version="2.0">\#n"#)
 	sb.Append("  <channel>\n")
 	sb.Append("    <title>")
 	sb.Append(XmlEscape(cfg.title))
@@ -111,7 +117,7 @@ pub fun RenderRss2(cfg: SiteConfig, items: List[FeedItem]) -> String ! SsgError 
 		sb.Append("      <link>")
 		sb.Append(XmlEscape(absLink))
 		sb.Append("</link>\n")
-		sb.Append("      <guid isPermaLink=\"true\">")
+		sb.Append(#"      <guid isPermaLink="true">"#)
 		sb.Append(XmlEscape(absLink))
 		sb.Append("</guid>\n")
 		sb.Append("      <description>")
@@ -147,8 +153,8 @@ pub fun RenderAtom(cfg: SiteConfig, items: List[FeedItem]) -> String ! SsgError 
 		}
 	}
 	let sb = StringBuilder.New()
-	sb.Append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
-	sb.Append("<feed xmlns=\"http://www.w3.org/2005/Atom\">\n")
+	sb.Append(#"<?xml version="1.0" encoding="UTF-8"?>\#n"#)
+	sb.Append(#"<feed xmlns="http://www.w3.org/2005/Atom">\#n"#)
 	sb.Append("  <title>")
 	sb.Append(XmlEscape(cfg.title))
 	sb.Append("</title>\n")
@@ -163,7 +169,7 @@ pub fun RenderAtom(cfg: SiteConfig, items: List[FeedItem]) -> String ! SsgError 
 	sb.Append("  <link href=\"")
 	sb.Append(XmlEscape(base + "/"))
 	sb.Append("\" />\n")
-	sb.Append("  <link rel=\"self\" href=\"")
+	sb.Append(#"  <link rel="self" href=""#)
 	sb.Append(XmlEscape(base + "/atom.xml"))
 	sb.Append("\" />\n")
 	sb.Append("  <updated>")
@@ -199,8 +205,8 @@ pub fun RenderAtom(cfg: SiteConfig, items: List[FeedItem]) -> String ! SsgError 
 pub fun RenderSitemap(baseUrl: String, paths: List[String]) -> String ! SsgError {
 	let base = try ValidateBaseUrl(baseUrl)
 	let sb = StringBuilder.New()
-	sb.Append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
-	sb.Append("<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n")
+	sb.Append(#"<?xml version="1.0" encoding="UTF-8"?>\#n"#)
+	sb.Append(#"<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\#n"#)
 	for p in paths {
 		let t = p.Trim()
 		if t.Len() == 0 {

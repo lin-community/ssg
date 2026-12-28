@@ -29,7 +29,9 @@ fun ReadLineSpan(bs: Slice[U8], pos: I64) -> LineSpan {
 }
 
 fun SliceToStr(bs: Slice[U8], start: I64, end: I64) -> String {
-	if end <= start { return "" }
+	if end <= start {
+		return ""
+	}
 	String.FromBytes(bs[start..end])
 }
 
@@ -39,7 +41,7 @@ fun IsBlank(s: String) -> Bool {
 
 fun UnescapeDoubleQuoted(s: String) -> String ! SsgError {
 	let bs = s.Bytes()
-	var out = List[U8].WithCapacity(bs.Len())
+	let out = List[U8].WithCapacity(bs.Len())
 	var i: I64 = 0
 	for i < bs.Len() {
 		let b = bs[i]
@@ -75,7 +77,9 @@ fun UnescapeDoubleQuoted(s: String) -> String ! SsgError {
 
 fun ParseQuotedOrBare(raw: String, strictToml: Bool) -> String ! SsgError {
 	let t = raw.Trim()
-	if t.Len() == 0 { return .Ok("") }
+	if t.Len() == 0 {
+		return .Ok("")
+	}
 	let bs = t.Bytes()
 	for b in bs {
 		if b == 0 {
@@ -104,7 +108,9 @@ fun ParseQuotedOrBare(raw: String, strictToml: Bool) -> String ! SsgError {
 			return .Err(SsgError.New(.InvalidFrontmatter, "unclosed single-quoted string"))
 		}
 		let inner = SliceToStr(bs, 1, bs.Len() - 1)
-		if !strictToml { return .Ok(inner.Replace("''", "'")) }
+		if !strictToml {
+			return .Ok(inner.Replace("''", "'"))
+		}
 		return .Ok(inner)
 	}
 	if strictToml {
@@ -120,8 +126,10 @@ fun ParseInlineArray(raw: String, strictToml: Bool) -> List[String] ! SsgError {
 		return .Err(SsgError.New(.InvalidFrontmatter, "unclosed array in frontmatter"))
 	}
 	let inner = SliceToStr(bs, 1, bs.Len() - 1).Trim()
-	var items: List[String] = []
-	if inner.Len() == 0 { return .Ok(items) }
+	let items: List[String] = []
+	if inner.Len() == 0 {
+		return .Ok(items)
+	}
 	let ibs = inner.Bytes()
 	var i: I64 = 0
 	var start: I64 = 0
@@ -217,7 +225,9 @@ fun ParseYamlBlock(fmText: String) -> PageMeta ! SsgError {
 		pos = span.next
 		let line = SliceToStr(bs, span.start, span.end)
 		let trimmed = line.Trim()
-		if trimmed.Len() == 0 || trimmed.StartsWith("#") { continue }
+		if trimmed.Len() == 0 || trimmed.StartsWith("#") {
+			continue
+		}
 		if inTags && trimmed.StartsWith("- ") {
 			let rawItem = StripInlineComment(String.FromBytes(trimmed.Bytes()[2..trimmed.Len()]))
 			let item = try ParseQuotedOrBare(rawItem, false)
@@ -263,7 +273,9 @@ fun ParseTomlBlock(fmText: String) -> PageMeta ! SsgError {
 		pos = span.next
 		let line = SliceToStr(bs, span.start, span.end)
 		let trimmed = line.Trim()
-		if trimmed.Len() == 0 || trimmed.StartsWith("#") { continue }
+		if trimmed.Len() == 0 || trimmed.StartsWith("#") {
+			continue
+		}
 		let eqIdx = match line.IndexOf("=") {
 			.Some(idx) => idx
 			.None => return .Err(SsgError.New(.InvalidFrontmatter, "expected 'key = value' in TOML frontmatter: " + trimmed))
@@ -281,7 +293,9 @@ fun ParseTomlBlock(fmText: String) -> PageMeta ! SsgError {
 				let ns = ReadLineSpan(bs, pos)
 				pos = ns.next
 				let nt = StripInlineComment(SliceToStr(bs, ns.start, ns.end))
-				if nt.Len() == 0 { continue }
+				if nt.Len() == 0 {
+					continue
+				}
 				acc = acc + " " + nt
 				if nt.EndsWith("]") {
 					closed = true
@@ -316,7 +330,11 @@ pub fun ParseFrontmatterWithLimit(src: String, maxBytes: I64) -> ParsedPage ! Ss
 		return .Ok(ParsedPage{ meta: PageMeta{ title: ""; slug: "" }; body: "" })
 	}
 	// Strip UTF-8 BOM if present at byte 0..3.
-	let startPos: I64 = if bs.Len() >= 3 && bs[0] == 239 && bs[1] == 187 && bs[2] == 191 { 3 } else { 0 }
+	let startPos: I64 = if bs.Len() >= 3 && bs[0] == 239 && bs[1] == 187 && bs[2] == 191 {
+		3
+	} else {
+		0
+	}
 	let firstSpan = ReadLineSpan(bs, startPos)
 	let firstLine = SliceToStr(bs, firstSpan.start, firstSpan.end)
 	let kind = if firstLine == "---" {
@@ -328,7 +346,11 @@ pub fun ParseFrontmatterWithLimit(src: String, maxBytes: I64) -> ParsedPage ! Ss
 	}
 	match kind {
 		.None => {
-			let body = if startPos == 0 { src } else { SliceToStr(bs, startPos, bs.Len()) }
+			let body = if startPos == 0 {
+				src
+			} else {
+				SliceToStr(bs, startPos, bs.Len())
+			}
 			return .Ok(ParsedPage{ meta: PageMeta{ title: ""; slug: "" }; body: body })
 		}
 		_ => .()
