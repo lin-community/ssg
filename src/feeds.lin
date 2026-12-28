@@ -2,53 +2,80 @@
 
 import std.strings
 
-/// Escapes text for XML 1.0 element content and attributes, dropping illegal control bytes.
-pub fun XmlEscape(s: String) -> String {
-	let bs = s.Bytes()
-	var out = List[U8].WithCapacity(bs.Len() + 16)
+/// Appends XML-escaped `s` directly into `sb`, dropping illegal control bytes without extra allocations.
+fun XmlEscapeTo(sb: StringBuilder, s: String) {
+	let n = s.Len()
 	var i: I64 = 0
-	for i < bs.Len() {
-		let b = bs[i]
-		if b == b'&' {
-			AppendBytes(var out, b"&amp;")
-		} else if b == b'<' {
-			AppendBytes(var out, b"&lt;")
-		} else if b == b'>' {
-			AppendBytes(var out, b"&gt;")
-		} else if b == b'"' {
-			AppendBytes(var out, b"&quot;")
-		} else if b == b'\'' {
-			AppendBytes(var out, b"&apos;")
-		} else if b < 32 && b != 9 && b != 10 && b != 13 {
-			// Skip illegal XML 1.0 control characters.
-		} else {
-			out.Push(b)
+	var chunkStart: I64 = 0
+	for i < n {
+		let b = s.ByteAt(i)
+		let needsEsc = b == b'&' || b == b'<' || b == b'>' || b == b'"' || b == b'\'' ||
+			(b < 32u8 && b != 9u8 && b != 10u8 && b != 13u8)
+		if needsEsc {
+			if i > chunkStart {
+				sb.Append(s.Slice(chunkStart, i))
+			}
+			if b == b'&' {
+				sb.Append("&amp;")
+			} else if b == b'<' {
+				sb.Append("&lt;")
+			} else if b == b'>' {
+				sb.Append("&gt;")
+			} else if b == b'"' {
+				sb.Append("&quot;")
+			} else if b == b'\'' {
+				sb.Append("&apos;")
+			}
+			// Else: skip illegal XML 1.0 control characters.
+			i += 1
+			chunkStart = i
+			continue
 		}
 		i += 1
 	}
-	String.FromBytes(out.AsSlice())
+	if chunkStart < n {
+		sb.Append(s.Slice(chunkStart, n))
+	}
 }
 
-fun AppendBytes(var dst: List[U8], src: Slice[U8]) {
+/// Escapes text for XML 1.0 element content and attributes, dropping illegal control bytes.
+pub fun XmlEscape(s: String) -> String {
+	let n = s.Len()
+	var needsEsc = false
 	var i: I64 = 0
-	for i < src.Len() {
-		dst.Push(src[i])
+	for i < n {
+		let b = s.ByteAt(i)
+		if b == b'&' || b == b'<' || b == b'>' || b == b'"' || b == b'\'' ||
+				(b < 32u8 && b != 9u8 && b != 10u8 && b != 13u8) {
+			needsEsc = true
+			break
+		}
 		i += 1
 	}
+	if !needsEsc {
+		return s
+	}
+	let sb = StringBuilder.WithCapacity(n + 16)
+	XmlEscapeTo(sb, s)
+	sb.Build()
 }
 
-fun JoinBaseUrl(baseUrl: String, relPath: String) -> String {
+fun AppendJoinedBaseUrlEscaped(sb: StringBuilder, baseUrl: String, relPath: String) {
 	let trimmed = relPath.Trim()
 	if trimmed.Len() == 0 || trimmed == "/" {
-		return baseUrl + "/"
+		XmlEscapeTo(sb, baseUrl)
+		sb.AppendByte(b'/')
+		return
 	}
 	if trimmed.StartsWith("http://") || trimmed.StartsWith("https://") {
-		return trimmed
+		XmlEscapeTo(sb, trimmed)
+		return
 	}
-	if trimmed.StartsWith("/") {
-		return baseUrl + trimmed
+	XmlEscapeTo(sb, baseUrl)
+	if !trimmed.StartsWith("/") {
+		sb.AppendByte(b'/')
 	}
-	baseUrl + "/" + trimmed
+	XmlEscapeTo(sb, trimmed)
 }
 
 fun ValidateFeedLink(link: String) -> Unit ! SsgError {
@@ -56,9 +83,18 @@ fun ValidateFeedLink(link: String) -> Unit ! SsgError {
 	if t.Len() == 0 {
 		return .Err(SsgError.New(.InvalidConfig, "feed link must not be empty"))
 	}
-	let lower = t.ToAsciiLower()
-	if lower.StartsWith("javascript:") || lower.StartsWith("data:") || lower.StartsWith("vbscript:") {
+	if t.StartsWith("javascript:") || t.StartsWith("data:") || t.StartsWith("vbscript:") {
 		return .Err(SsgError.New(.UnsafePath, "unsafe feed link scheme: " + t))
+	}
+	// Case-insensitive scheme check without allocating `ToAsciiLower()` in the common safe path.
+	let tn = t.Len()
+	if tn >= 5 &&
+			(t.ByteAt(0) == b'd' || t.ByteAt(0) == b'D' || t.ByteAt(0) == b'j' ||
+			t.ByteAt(0) == b'J' || t.ByteAt(0) == b'v' || t.ByteAt(0) == b'V') {
+		let lower = t.ToAsciiLower()
+		if lower.StartsWith("javascript:") || lower.StartsWith("data:") || lower.StartsWith("vbscript:") {
+			return .Err(SsgError.New(.UnsafePath, "unsafe feed link scheme: " + t))
+		}
 	}
 	if t.Contains("..") {
 		return .Err(SsgError.New(.UnsafePath, "feed link must not contain '..': " + t))
@@ -94,38 +130,38 @@ pub fun RenderRss2(cfg: SiteConfig, items: List[FeedItem]) -> String ! SsgError 
 	if items.Len() > cfg.limits.maxPages {
 		return .Err(SsgError.New(.LimitExceeded, "feed item count exceeds maxPages"))
 	}
-	let sb = StringBuilder.New()
+	let sb = StringBuilder.WithCapacity(items.Len() * 240 + 256)
 	sb.Append(#"<?xml version="1.0" encoding="UTF-8"?>\#n"#)
 	sb.Append(#"<rss version="2.0">\#n"#)
 	sb.Append("  <channel>\n")
 	sb.Append("    <title>")
-	sb.Append(XmlEscape(cfg.title))
+	XmlEscapeTo(sb, cfg.title)
 	sb.Append("</title>\n")
 	sb.Append("    <link>")
-	sb.Append(XmlEscape(base + "/"))
-	sb.Append("</link>\n")
+	XmlEscapeTo(sb, base)
+	sb.Append("/</link>\n")
 	sb.Append("    <description>")
-	sb.Append(XmlEscape(cfg.description))
+	XmlEscapeTo(sb, cfg.description)
 	sb.Append("</description>\n")
 	for item in items {
 		try ValidateFeedLink(item.link)
-		let absLink = JoinBaseUrl(base, item.link)
 		sb.Append("    <item>\n")
 		sb.Append("      <title>")
-		sb.Append(XmlEscape(item.title))
+		XmlEscapeTo(sb, item.title)
 		sb.Append("</title>\n")
 		sb.Append("      <link>")
-		sb.Append(XmlEscape(absLink))
+		AppendJoinedBaseUrlEscaped(sb, base, item.link)
 		sb.Append("</link>\n")
 		sb.Append(#"      <guid isPermaLink="true">"#)
-		sb.Append(XmlEscape(absLink))
+		AppendJoinedBaseUrlEscaped(sb, base, item.link)
 		sb.Append("</guid>\n")
 		sb.Append("      <description>")
-		sb.Append(XmlEscape(item.summary))
+		XmlEscapeTo(sb, item.summary)
 		sb.Append("</description>\n")
-		if item.publishedRfc3339.Trim().Len() > 0 {
+		let pubTrim = item.publishedRfc3339.Trim()
+		if pubTrim.Len() > 0 {
 			sb.Append("      <pubDate>")
-			sb.Append(XmlEscape(item.publishedRfc3339.Trim()))
+			XmlEscapeTo(sb, pubTrim)
 			sb.Append("</pubDate>\n")
 		}
 		sb.Append("    </item>\n")
@@ -152,48 +188,47 @@ pub fun RenderAtom(cfg: SiteConfig, items: List[FeedItem]) -> String ! SsgError 
 			updated = d
 		}
 	}
-	let sb = StringBuilder.New()
+	let sb = StringBuilder.WithCapacity(items.Len() * 240 + 384)
 	sb.Append(#"<?xml version="1.0" encoding="UTF-8"?>\#n"#)
 	sb.Append(#"<feed xmlns="http://www.w3.org/2005/Atom">\#n"#)
 	sb.Append("  <title>")
-	sb.Append(XmlEscape(cfg.title))
+	XmlEscapeTo(sb, cfg.title)
 	sb.Append("</title>\n")
 	if cfg.description.Len() > 0 {
 		sb.Append("  <subtitle>")
-		sb.Append(XmlEscape(cfg.description))
+		XmlEscapeTo(sb, cfg.description)
 		sb.Append("</subtitle>\n")
 	}
 	sb.Append("  <id>")
-	sb.Append(XmlEscape(base + "/"))
-	sb.Append("</id>\n")
+	XmlEscapeTo(sb, base)
+	sb.Append("/</id>\n")
 	sb.Append("  <link href=\"")
-	sb.Append(XmlEscape(base + "/"))
-	sb.Append("\" />\n")
+	XmlEscapeTo(sb, base)
+	sb.Append("/\" />\n")
 	sb.Append(#"  <link rel="self" href=""#)
-	sb.Append(XmlEscape(base + "/atom.xml"))
-	sb.Append("\" />\n")
+	XmlEscapeTo(sb, base)
+	sb.Append("/atom.xml\" />\n")
 	sb.Append("  <updated>")
-	sb.Append(XmlEscape(updated))
+	XmlEscapeTo(sb, updated)
 	sb.Append("</updated>\n")
 	for item in items {
 		try ValidateFeedLink(item.link)
-		let absLink = JoinBaseUrl(base, item.link)
 		let entryUpdated = NormalizeRfc3339(item.publishedRfc3339)
 		sb.Append("  <entry>\n")
 		sb.Append("    <title>")
-		sb.Append(XmlEscape(item.title))
+		XmlEscapeTo(sb, item.title)
 		sb.Append("</title>\n")
 		sb.Append("    <id>")
-		sb.Append(XmlEscape(absLink))
+		AppendJoinedBaseUrlEscaped(sb, base, item.link)
 		sb.Append("</id>\n")
 		sb.Append("    <link href=\"")
-		sb.Append(XmlEscape(absLink))
+		AppendJoinedBaseUrlEscaped(sb, base, item.link)
 		sb.Append("\" />\n")
 		sb.Append("    <updated>")
-		sb.Append(XmlEscape(entryUpdated))
+		XmlEscapeTo(sb, entryUpdated)
 		sb.Append("</updated>\n")
 		sb.Append("    <summary>")
-		sb.Append(XmlEscape(item.summary))
+		XmlEscapeTo(sb, item.summary)
 		sb.Append("</summary>\n")
 		sb.Append("  </entry>\n")
 	}
@@ -204,21 +239,20 @@ pub fun RenderAtom(cfg: SiteConfig, items: List[FeedItem]) -> String ! SsgError 
 /// Renders an XML-escaped Sitemap 0.9 document for `baseUrl` and `paths`.
 pub fun RenderSitemap(baseUrl: String, paths: List[String]) -> String ! SsgError {
 	let base = try ValidateBaseUrl(baseUrl)
-	let sb = StringBuilder.New()
+	let sb = StringBuilder.WithCapacity(paths.Len() * 64 + 128)
 	sb.Append(#"<?xml version="1.0" encoding="UTF-8"?>\#n"#)
 	sb.Append(#"<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\#n"#)
 	for p in paths {
 		let t = p.Trim()
 		if t.Len() == 0 {
 			sb.Append("  <url><loc>")
-			sb.Append(XmlEscape(base + "/"))
-			sb.Append("</loc></url>\n")
+			XmlEscapeTo(sb, base)
+			sb.Append("/</loc></url>\n")
 			continue
 		}
 		try ValidateFeedLink(t)
-		let loc = JoinBaseUrl(base, t)
 		sb.Append("  <url><loc>")
-		sb.Append(XmlEscape(loc))
+		AppendJoinedBaseUrlEscaped(sb, base, t)
 		sb.Append("</loc></url>\n")
 	}
 	sb.Append("</urlset>\n")
