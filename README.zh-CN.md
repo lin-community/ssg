@@ -1,6 +1,17 @@
 # ssg
 
-纯 Lin 静态站点生成器，内置 TOML/YAML Frontmatter 解析、`lin-community/markdown` Markdown 渲染与 `lin-community/highlight` 代码块语法高亮、`grove.tmpl` 布局模板、SHA-256 增量构建、`std.fs.Lstat` 防符号链接穿越，以及 RSS 2.0 / Atom 1.0 / Sitemap 0.9 生成。
+[English](README.md) | 简体中文
+
+纯 Lin 静态站点生成器（要求 Lin `>=0.22.0`），内置 TOML/YAML Frontmatter 解析、`lin-community/markdown` Markdown 渲染与 `lin-community/highlight` 代码块语法高亮、`grove.tmpl` 布局模板、SHA-256 增量构建、`std.fs.Lstat` 防符号链接穿越，以及 RSS 2.0 / Atom 1.0 / Sitemap 0.9 生成。
+
+## 安装
+
+```toml
+[dependencies]
+"lin-community/ssg" = "0.1.3"
+```
+
+`0.1.3` 已适配 `grove >=0.7.0`、`markdown >=0.1.4`、`highlight >=0.2.0` 与 Lin `>=0.22.0`，并将 `XmlEscapeTo` 与订阅源 URL 拼接优化为预分配 builder 流式输出。
 
 ## 特性
 
@@ -46,7 +57,7 @@ fun Main() {
 
 ## 性能基准（Performance Baselines）
 
-实测环境：`lin bench . --samples 5 --time 200ms`（Lin `0.20.2`，`aarch64-macos`）：
+历史实测环境：`lin bench . --samples 5 --time 200ms`（`aarch64-macos`；当前包要求 Lin `>=0.22.0`）：
 
 | 基准用例 | Median | Mean | 吞吐 | B/op | Allocs/op |
 | :--- | :---: | :---: | :---: | :---: | :---: |
@@ -59,7 +70,7 @@ fun Main() {
 
 - 不包含 JS/CSS 打包器与热重载开发服务器。
 - Frontmatter 解析器聚焦常用扁平字段（`title`、`slug`、`date`、`summary`/`description`、`tags` 字符串数组），不支持任意深度嵌套的 YAML/TOML 表。
-- Linux 平台 `Lin 0.20.2` 下，`std.fs.File.Sync()` 底层仅执行 `fflush` 而非 `fsync`。
+- 在 Linux 平台上，`std.fs.File.Sync()` 的落盘语义取决于所使用的 Lin 运行时版本。
 
 ## 相关链接
 

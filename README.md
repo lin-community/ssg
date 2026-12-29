@@ -1,6 +1,17 @@
 # ssg
 
-Pure-Lin static site generator with TOML/YAML frontmatter, Markdown rendering via `lin-community/markdown`, syntax highlighting via `lin-community/highlight`, `grove.tmpl` layouts, SHA-256 incremental builds, `std.fs.Lstat` symlink/traversal guards, and RSS 2.0 / Atom 1.0 / Sitemap 0.9 generation.
+English | [简体中文](README.zh-CN.md)
+
+Pure-Lin static site generator (`>=0.22.0`) with TOML/YAML frontmatter, Markdown rendering via `lin-community/markdown`, syntax highlighting via `lin-community/highlight`, `grove.tmpl` layouts, SHA-256 incremental builds, `std.fs.Lstat` symlink/traversal guards, and RSS 2.0 / Atom 1.0 / Sitemap 0.9 generation.
+
+## Installation
+
+```toml
+[dependencies]
+"lin-community/ssg" = "0.1.3"
+```
+
+Recent `0.1.3` updates align dependencies with `grove >=0.7.0`, `markdown >=0.1.4`, `highlight >=0.2.0`, and Lin `>=0.22.0`, and stream `XmlEscapeTo` and joined feed URLs with pre-sized builders.
 
 ## Features
 
@@ -46,7 +57,7 @@ fun Main() {
 
 ## Performance Baselines
 
-Measured with `lin bench . --samples 5 --time 200ms` (Lin `0.20.2`, `aarch64-macos`):
+Measured historically with `lin bench . --samples 5 --time 200ms` on `aarch64-macos` (package now requires Lin `>=0.22.0`):
 
 | Benchmark | Median | Mean | Throughput | B/op | Allocs/op |
 | :--- | :---: | :---: | :---: | :---: | :---: |
@@ -59,7 +70,7 @@ Measured with `lin bench . --samples 5 --time 200ms` (Lin `0.20.2`, `aarch64-mac
 
 - No JS/CSS bundler or live-reload dev server.
 - Frontmatter parser supports flat metadata keys (`title`, `slug`, `date`, `summary`/`description`, and `tags` string arrays) rather than arbitrary nested YAML/TOML tables.
-- On Linux under `Lin 0.20.2`, `std.fs.File.Sync()` calls `fflush` rather than `fsync`.
+- On Linux, `std.fs.File.Sync()` durability semantics depend on the underlying Lin runtime version.
 
 ## Links
 
