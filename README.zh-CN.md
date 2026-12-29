@@ -8,10 +8,10 @@
 
 ```toml
 [dependencies]
-"lin-community/ssg" = "0.1.3"
+"lin-community/ssg" = ">=0.1.5"
 ```
 
-`0.1.3` 已适配 `grove >=0.7.0`、`markdown >=0.1.4`、`highlight >=0.2.0` 与 Lin `>=0.22.0`，并将 `XmlEscapeTo` 与订阅源 URL 拼接优化为预分配 builder 流式输出。
+需要 Lin `>=0.22.0-rc.1`。`0.1.5` 同步更新依赖（`markdown 0.1.8`、`highlight 0.2.2`、`grove 0.8.2`），并优化了零拷贝 Frontmatter 切片解析、单遍订阅源链接校验与 XML 转义、规范相对路径快路径以及默认首页直写渲染。
 
 ## 特性
 
@@ -57,14 +57,14 @@ fun Main() {
 
 ## 性能基准（Performance Baselines）
 
-历史实测环境：`lin bench . --samples 5 --time 200ms`（`aarch64-macos`；当前包要求 Lin `>=0.22.0`）：
+在 `Lin 0.22.0-rc.1`（`aarch64-macos`，`lin bench --opt speed --samples 5 --time 200ms .`）上实测：
 
-| 基准用例 | Median | Mean | 吞吐 | B/op | Allocs/op |
-| :--- | :---: | :---: | :---: | :---: | :---: |
-| `BenchParseFrontmatter` | `34.3 us` | `36.4 us` | `5.0 MB/s` | `1.5 KB` | `51` |
-| `BenchRenderRss100` | `1.6 ms` | `1.6 ms` | `-` | `214.3 KB` | `1623` |
-| `BenchRenderSitemap500` | `1.9 ms` | `2.0 ms` | `-` | `229.7 KB` | `2017` |
-| `BenchBuildSmallSite` | `4.3 ms` | `4.6 ms` | `-` | `295.6 KB` | `1910` |
+| 基准用例 | `0.1.4` 基线 | `0.1.5` 优化后 | 加速比 | 内存 / 分配次数（`0.1.4` -> `0.1.5`） |
+| :--- | :---: | :---: | :---: | :---: |
+| `BenchParseFrontmatter` | `7.0 us`（`24.1 MB/s`） | `1.6 us`（`109.0 MB/s`） | **4.38×** | `1.5 KB / 50a` -> `136 B / 2a` |
+| `BenchRenderRss100` | `77.8 us` | `40.1 us` | **1.94×** | `71.1 KB / 4a` -> `39.5 KB / 3a` |
+| `BenchRenderSitemap500` | `128.9 us` | `34.7 us` | **3.71×** | `94.4 KB / 4a` -> `35.9 KB / 3a` |
+| `BenchBuildSmallSite` | `634.4 us` | `251.8 us` | **2.52×** | `251.8 KB / 1,247a` -> `125.2 KB / 275a` |
 
 ## 已知限制（Known Limitations）
 

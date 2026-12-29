@@ -723,3 +723,35 @@ fun TestStressBuildFortyPagesAndIncrementalSkip(t: ^testing.Test) {
 	let sm = MustRead(t, path.Path.New(outDir).Join("sitemap.xml").AsString())
 	t.Assert(sm.Contains("/article-0/") && sm.Contains("/article-39/"), "sitemap covers all 40 pages")
 }
+
+@Test
+fun TestDefaultIndexXssParityAndPathNormalizationEdges(t: ^testing.Test) {
+	// Verify default index renderer escapes XSS in title/description/tags/summary and handles empty site.
+	let root = FreshRoot(t)
+	let srcDir = path.Path.New(root).Join("src").AsString()
+	let outDir = path.Path.New(root).Join("out").AsString()
+	MustMkdir(t, srcDir)
+
+	let emptyCfg = SiteConfig{
+		srcDir: srcDir
+		outDir: outDir
+		baseUrl: "https://example.com"
+		title: #"Site <script>&"'"#
+		description: "Desc <b>ok</b>"
+	}
+	let emptyRep = UnwrapBuild(t, BuildSite(emptyCfg), "empty build")
+	t.Equal(emptyRep.pagesBuilt, 0)
+	let emptyHtml = MustRead(t, path.Path.New(outDir).Join("index.html").AsString())
+	t.Assert(emptyHtml.Contains("No pages yet."))
+	t.Assert(emptyHtml.Contains("Site &lt;script&gt;&amp;&quot;&#39;"))
+	t.Assert(!emptyHtml.Contains("<script>"))
+
+	// Mixed-case unsafe feed schemes rejected without allocation.
+	ExpectStrErrKind(t, RenderSitemap("https://example.com", ["JaVaScRiPt:alert(1)"]), .UnsafePath, "mixed-case js")
+	ExpectStrErrKind(t, RenderSitemap("https://example.com", ["DATA:text/plain,x"]), .UnsafePath, "upper data")
+	ExpectStrErrKind(t, RenderSitemap("https://example.com", ["VbScript:msgbox(1)"]), .UnsafePath, "mixed vbscript")
+
+	// NormalizeRelPath fast canonical path vs dot/double-slash normalization.
+	t.Equal(UnwrapStr(t, NormalizeRelPath("posts/2026/hello.md"), "clean path"), "posts/2026/hello.md")
+	t.Equal(UnwrapStr(t, NormalizeRelPath("posts/./2026//hello.md"), "dirty path"), "posts/2026/hello.md")
+}

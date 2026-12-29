@@ -4,33 +4,89 @@ import std.fs
 import std.path
 import std.strings
 
+@Inline
+@NoGC
 fun IsAsciiAlpha(b: U8) -> Bool {
 	(b >= b'A' && b <= b'Z') || (b >= b'a' && b <= b'z')
+}
+
+@NoGC
+fun ClassifyRelPath(bs: Slice[U8]) -> I64 {
+	// Returns:
+	//  0 = clean canonical relative path (zero-alloc return)
+	//  1 = valid characters, needs slash/dot normalization
+	// -1 = empty, -2 = control/NUL, -3 = backslash, -4 = leading slash, -5 = drive prefix,
+	// -6 = colon in segment, -7 = '..' traversal
+	let n = bs.Len()
+	if n == 0 {
+		return -1
+	}
+	var needsNorm = false
+	var segStart: I64 = 0
+	var i: I64 = 0
+	for i < n {
+		let b = bs[i]
+		if b == 0u8 || b < 32u8 || b == 127u8 {
+			return -2
+		}
+		if b == b'\\' {
+			return -3
+		}
+		if b == b'/' {
+			if i == 0 {
+				return -4
+			}
+			let segLen = i - segStart
+			if segLen == 0 {
+				needsNorm = true
+			} else if segLen == 1 && bs[segStart] == b'.' {
+				needsNorm = true
+			} else if segLen == 2 && bs[segStart] == b'.' && bs[segStart + 1] == b'.' {
+				return -7
+			}
+			segStart = i + 1
+		} else if b == b':' {
+			if i == 1 && IsAsciiAlpha(bs[0]) {
+				return -5
+			}
+			return -6
+		}
+		i += 1
+	}
+	let tailLen = n - segStart
+	if tailLen == 0 {
+		needsNorm = true
+	} else if tailLen == 1 && bs[segStart] == b'.' {
+		needsNorm = true
+	} else if tailLen == 2 && bs[segStart] == b'.' && bs[segStart + 1] == b'.' {
+		return -7
+	}
+	if needsNorm { 1 } else { 0 }
 }
 
 /// Validates and normalizes a relative POSIX-style path (rejecting traversal,
 /// absolute paths, drive prefixes, backslashes, NUL bytes, and control bytes).
 fun NormalizeRelPath(raw: String) -> String ! SsgError {
-	let bs = raw.Bytes()
-	if bs.Len() == 0 {
-		return .Err(SsgError.New(.UnsafePath, "relative path must not be empty"))
+	let cls = ClassifyRelPath(raw.Bytes())
+	if cls == 0 {
+		return .Ok(raw)
 	}
-	var i: I64 = 0
-	for i < bs.Len() {
-		let b = bs[i]
-		if b == 0 || b < 32 || b == 127 {
+	if cls < 0 {
+		if cls == -1 {
+			return .Err(SsgError.New(.UnsafePath, "relative path must not be empty"))
+		} else if cls == -2 {
 			return .Err(SsgError.New(.UnsafePath, "path contains invalid control or NUL byte"))
-		}
-		if b == b'\\' {
+		} else if cls == -3 {
 			return .Err(SsgError.New(.UnsafePath, "path must not contain backslashes"))
+		} else if cls == -4 {
+			return .Err(SsgError.New(.UnsafePath, "absolute path is not allowed: " + raw))
+		} else if cls == -5 {
+			return .Err(SsgError.New(.UnsafePath, "drive-qualified path is not allowed: " + raw))
+		} else if cls == -6 {
+			return .Err(SsgError.New(.UnsafePath, "colon is not allowed in relative path segment: " + raw))
+		} else {
+			return .Err(SsgError.New(.UnsafePath, "path traversal '..' is not allowed: " + raw))
 		}
-		i += 1
-	}
-	if bs[0] == b'/' {
-		return .Err(SsgError.New(.UnsafePath, "absolute path is not allowed: " + raw))
-	}
-	if bs.Len() >= 2 && IsAsciiAlpha(bs[0]) && bs[1] == b':' {
-		return .Err(SsgError.New(.UnsafePath, "drive-qualified path is not allowed: " + raw))
 	}
 	let parts = raw.Split("/")
 	let clean: List[String] = []
@@ -54,12 +110,18 @@ fun NormalizeRelPath(raw: String) -> String ! SsgError {
 
 /// Validates a page slug so it maps cleanly inside `outDir`.
 fun ValidateSlug(slug: String) -> String ! SsgError {
-	let trimmed = slug.Trim()
-	if trimmed.Len() == 0 {
+	let trimmed = TrimStr(slug)
+	let bs = trimmed.Bytes()
+	if bs.Len() == 0 {
 		return .Err(SsgError.New(.UnsafePath, "slug must not be empty"))
 	}
-	if trimmed.Contains("?") || trimmed.Contains("#") || trimmed.Contains(" ") || trimmed.Contains("\t") {
-		return .Err(SsgError.New(.UnsafePath, "slug contains forbidden characters: " + trimmed))
+	var i: I64 = 0
+	for i < bs.Len() {
+		let b = bs[i]
+		if b == b'?' || b == b'#' || b == b' ' || b == b'\t' {
+			return .Err(SsgError.New(.UnsafePath, "slug contains forbidden characters: " + trimmed))
+		}
+		i += 1
 	}
 	NormalizeRelPath(trimmed)
 }
@@ -93,25 +155,30 @@ fun CheckRootDir(dir: String, mustExist: Bool) -> Bool ! SsgError {
 
 /// Ensures every existing prefix component of `relPath` beneath `root` is NOT a symlink.
 fun EnsureNoSymlinkChain(root: String, relPath: String) -> Unit ! SsgError {
-	let parts = relPath.Split("/")
+	let bs = relPath.Bytes()
+	let n = bs.Len()
 	var cur = path.Path.New(root)
+	var segStart: I64 = 0
 	var i: I64 = 0
-	for i < parts.Len() {
-		let seg = parts[i]
-		cur = cur.Join(seg)
-		let full = cur.AsString()
-		match fs.Lstat(full) {
-			.Ok(meta) => {
-				if meta.isSymlink {
-					return .Err(SsgError.New(.UnsafePath, "symlink rejected under root: " + relPath))
+	for i <= n {
+		if i == n || bs[i] == b'/' {
+			let seg = relPath.Slice(segStart, i)
+			cur = cur.Join(seg)
+			let full = cur.AsString()
+			match fs.Lstat(full) {
+				.Ok(meta) => {
+					if meta.isSymlink {
+						return .Err(SsgError.New(.UnsafePath, "symlink rejected under root: " + relPath))
+					}
+					if i < n && !meta.isDir {
+						return .Err(SsgError.New(.UnsafePath, "parent path is not a directory: " + relPath))
+					}
 				}
-				if i + 1 < parts.Len() && !meta.isDir {
-					return .Err(SsgError.New(.UnsafePath, "parent path is not a directory: " + relPath))
+				.Err(_) => {
+					return .Ok(.())
 				}
 			}
-			.Err(_) => {
-				return .Ok(.())
-			}
+			segStart = i + 1
 		}
 		i += 1
 	}
@@ -131,34 +198,42 @@ fun EnsureSafeDir(outDir: String, relDir: String) -> Unit ! SsgError {
 		return .Ok(.())
 	}
 	let norm = try NormalizeRelPath(relDir)
-	let parts = norm.Split("/")
+	let bs = norm.Bytes()
+	let n = bs.Len()
 	var cur = path.Path.New(outDir)
-	for seg in parts {
-		cur = cur.Join(seg)
-		let full = cur.AsString()
-		match fs.Lstat(full) {
-			.Ok(meta) => {
-				if meta.isSymlink {
-					return .Err(SsgError.New(.UnsafePath, "symlink directory rejected: " + norm))
+	var segStart: I64 = 0
+	var i: I64 = 0
+	for i <= n {
+		if i == n || bs[i] == b'/' {
+			let seg = norm.Slice(segStart, i)
+			cur = cur.Join(seg)
+			let full = cur.AsString()
+			match fs.Lstat(full) {
+				.Ok(meta) => {
+					if meta.isSymlink {
+						return .Err(SsgError.New(.UnsafePath, "symlink directory rejected: " + norm))
+					}
+					if !meta.isDir {
+						return .Err(SsgError.New(.UnsafePath, "expected directory at path: " + norm))
+					}
 				}
-				if !meta.isDir {
-					return .Err(SsgError.New(.UnsafePath, "expected directory at path: " + norm))
+				.Err(_) => {
+					match fs.EnsureDir(full) {
+						.Ok(_) => .()
+						.Err(e) => return .Err(SsgError.New(.Io, "failed to create dir: " + e.message))
+					}
 				}
 			}
-			.Err(_) => {
-				match fs.EnsureDir(full) {
-					.Ok(_) => .()
-					.Err(e) => return .Err(SsgError.New(.Io, "failed to create dir: " + e.message))
-				}
-			}
+			segStart = i + 1
 		}
+		i += 1
 	}
 	.Ok(.())
 }
 
 fun ParentRelDir(normRel: String) -> String {
 	match normRel.LastIndexOf("/") {
-		.Some(idx) => String.FromBytes(normRel.Bytes()[0..idx])
+		.Some(idx) => normRel.Slice(0, idx)
 		.None => ""
 	}
 }
@@ -220,7 +295,7 @@ fun WriteFileAtomicSafe(outDir: String, relPath: String, data: Slice[U8]) -> Uni
 	let norm = try NormalizeRelPath(relPath)
 	let parentRel = ParentRelDir(norm)
 	try EnsureSafeDir(outDir, parentRel)
-	let full = try EnsureSafeOutputPath(outDir, norm)
+	let full = JoinUnderRoot(outDir, norm)
 	match fs.Lstat(full) {
 		.Ok(meta) => {
 			if meta.isSymlink {
@@ -238,7 +313,10 @@ fun WriteFileAtomicSafe(outDir: String, relPath: String, data: Slice[U8]) -> Uni
 /// Checks whether a regular file (not a symlink or dir) exists safely under `root`.
 fun SafeFileExists(root: String, relPath: String) -> Bool ! SsgError {
 	let norm = try NormalizeRelPath(relPath)
-	try EnsureNoSymlinkChain(root, norm)
+	let parent = ParentRelDir(norm)
+	if parent.Len() > 0 {
+		try EnsureNoSymlinkChain(root, parent)
+	}
 	let full = JoinUnderRoot(root, norm)
 	match fs.Lstat(full) {
 		.Ok(meta) => {
@@ -254,7 +332,10 @@ fun SafeFileExists(root: String, relPath: String) -> Bool ! SsgError {
 /// Reads a regular file safely under `root`, enforcing `maxBytes` BEFORE allocating full buffer.
 fun ReadFileBytesSafe(root: String, relPath: String, maxBytes: I64) -> List[U8] ! SsgError {
 	let norm = try NormalizeRelPath(relPath)
-	try EnsureNoSymlinkChain(root, norm)
+	let parent = ParentRelDir(norm)
+	if parent.Len() > 0 {
+		try EnsureNoSymlinkChain(root, parent)
+	}
 	let full = JoinUnderRoot(root, norm)
 	let meta = match fs.Lstat(full) {
 		.Ok(m) => m
