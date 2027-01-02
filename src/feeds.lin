@@ -134,11 +134,12 @@ fun ValidateLinkBytes(bs: Slice[U8]) -> I64 {
 	if needsEsc { 1 } else { 0 }
 }
 
+@Cold
 fun LinkErrorFromCode(code: I64, trimmed: String) -> SsgError {
 	if code == -1 {
 		SsgError.New(.InvalidConfig, "feed link must not be empty")
 	} else if code == -2 {
-		SsgError.New(.UnsafePath, "unsafe feed link scheme: " + trimmed)
+		SsgError.New(.UnsafePath, "disallowed feed link scheme: " + trimmed)
 	} else if code == -3 {
 		SsgError.New(.UnsafePath, "feed link must not contain '..': " + trimmed)
 	} else {

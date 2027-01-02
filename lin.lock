@@ -32,9 +32,9 @@ registry = "https://linlang-dev.github.io/packages"
 name = "grove"
 git = "https://github.com/lin-community/grove.git"
 requested = "version:>=0.7.0"
-rev = "86839c1922e5f37c0c937f3227867236da5fec66"
+rev = "6eab68b1f77a05abff77b718c9128287153519ca"
 pkg = "lin-community/grove"
-version = "0.8.5"
+version = "0.9.0"
 registry = "https://linlang-dev.github.io/packages"
 
 [[package]]
@@ -51,9 +51,9 @@ deps = ["bytes"]
 name = "highlight"
 git = "https://github.com/lin-community/highlight.git"
 requested = "version:>=0.2.0"
-rev = "2389e703a1fb7f3d26b7010a8ef0eff8c8a9dbc3"
+rev = "13607e653f374a52e6118e068edb12459b7b1f02"
 pkg = "lin-community/highlight"
-version = "0.2.3"
+version = "0.2.4"
 registry = "https://linlang-dev.github.io/packages"
 
 [[package]]
@@ -79,9 +79,9 @@ registry = "https://linlang-dev.github.io/packages"
 name = "markdown"
 git = "https://github.com/lin-community/markdown.git"
 requested = "version:>=0.1.4"
-rev = "211116623b5bffd7320af6d644fdd1385396d936"
+rev = "304b8502777d49fae53116fb55fe74edad95fed8"
 pkg = "lin-community/markdown"
-version = "0.1.9"
+version = "0.1.10"
 registry = "https://linlang-dev.github.io/packages"
 
 [[package]]

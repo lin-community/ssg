@@ -1,0 +1,277 @@
+//! Incremental build cache serialization, loading, and content-addressed file writes.
+
+import std.hash
+import std.json
+import std.strings
+
+const CACHE_FILE_NAME: String = ".ssg-cache.json"
+
+struct CachedPage {
+	hash: String
+	outRel: String
+	title: String
+	slug: String
+	date: String
+	summary: String
+	tags: List[String]
+}
+
+struct BuildCache {
+	loaded: Bool
+	pages: Map[String, CachedPage]
+	files: Map[String, String]
+}
+
+fun EmptyCache() -> BuildCache {
+	let pages: Map[String, CachedPage] = [:]
+	let files: Map[String, String] = [:]
+	BuildCache{ loaded: false; pages: pages; files: files }
+}
+
+@Inline
+@NoGC
+fun FirstJsonEscapeByte(bs: Slice[U8]) -> I64 {
+	let n = bs.Len()
+	var i: I64 = 0
+	for i < n {
+		let b = bs[i]
+		if b == b'"' || b == b'\\' || b < 32u8 {
+			return i
+		}
+		i += 1
+	}
+	-1
+}
+
+fun AppendJsonString(sb: StringBuilder, s: String) {
+	sb.AppendByte(b'"')
+	let bs = s.Bytes()
+	let first = FirstJsonEscapeByte(bs)
+	if first < 0 {
+		sb.Append(s)
+		sb.AppendByte(b'"')
+		return
+	}
+	let n = bs.Len()
+	var segStart: I64 = 0
+	var i = first
+	for i < n {
+		let b = bs[i]
+		if b == b'"' || b == b'\\' || b < 32u8 {
+			if i > segStart {
+				sb.Append(s.Slice(segStart, i))
+			}
+			if b == b'"' {
+				sb.Append(#"\""#)
+			} else if b == b'\\' {
+				sb.Append(#"\\"#)
+			} else if b == b'\n' {
+				sb.Append("\\n")
+			} else if b == b'\r' {
+				sb.Append("\\r")
+			} else if b == b'\t' {
+				sb.Append("\\t")
+			}
+			segStart = i + 1
+		}
+		i += 1
+	}
+	if segStart < n {
+		sb.Append(s.Slice(segStart, n))
+	}
+	sb.AppendByte(b'"')
+}
+
+fun SerializeCache(cache: BuildCache) -> String {
+	let sb = StringBuilder.WithCapacity(cache.pages.Len() * 220 + cache.files.Len() * 100 + 64)
+	sb.Append(#"{"version":1,"pages":{"#)
+	let pageKeys = cache.pages.Keys()
+	pageKeys.Sort()
+	var pi: I64 = 0
+	for pi < pageKeys.Len() {
+		let k = pageKeys[pi]
+		if let .Some(p) = cache.pages.Get(k) {
+			if pi > 0 {
+				sb.AppendByte(b',')
+			}
+			AppendJsonString(sb, k)
+			sb.Append(#":{"hash":"#)
+			AppendJsonString(sb, p.hash)
+			sb.Append(#","outRel":"#)
+			AppendJsonString(sb, p.outRel)
+			sb.Append(#","title":"#)
+			AppendJsonString(sb, p.title)
+			sb.Append(#","slug":"#)
+			AppendJsonString(sb, p.slug)
+			sb.Append(#","date":"#)
+			AppendJsonString(sb, p.date)
+			sb.Append(#","summary":"#)
+			AppendJsonString(sb, p.summary)
+			sb.Append(#","tags":["#)
+			var ti: I64 = 0
+			for ti < p.tags.Len() {
+				if ti > 0 {
+					sb.AppendByte(b',')
+				}
+				AppendJsonString(sb, p.tags[ti])
+				ti += 1
+			}
+			sb.Append("]}")
+		}
+		pi += 1
+	}
+	sb.Append(#"},"files":{"#)
+	let fileKeys = cache.files.Keys()
+	fileKeys.Sort()
+	var fi: I64 = 0
+	for fi < fileKeys.Len() {
+		let k = fileKeys[fi]
+		if let .Some(h) = cache.files.Get(k) {
+			if fi > 0 {
+				sb.AppendByte(b',')
+			}
+			AppendJsonString(sb, k)
+			sb.AppendByte(b':')
+			AppendJsonString(sb, h)
+		}
+		fi += 1
+	}
+	sb.Append("}}\n")
+	sb.Build()
+}
+
+fun JsonGetStr(obj: Map[String, json.Value], key: String) -> ?String {
+	match obj.Get(key) {
+		.Some(v) => match v {
+			.Str(s) => .Some(s)
+			_ => .None
+		}
+		.None => .None
+	}
+}
+
+fun JsonGetStrList(obj: Map[String, json.Value], key: String) -> List[String] {
+	let out: List[String] = []
+	match obj.Get(key) {
+		.Some(v) => match v {
+			.Arr(xs) => {
+				for x in xs {
+					match x {
+						.Str(s) => out.Push(s)
+						_ => .()
+					}
+				}
+			}
+			_ => .()
+		}
+		.None => .()
+	}
+	out
+}
+
+fun LoadCachedPages(root: Map[String, json.Value], var cache: BuildCache) {
+	let pm = match root.Get("pages") {
+		.Some(.Obj(m)) => m
+		_ => return
+	}
+	for k, entry in pm {
+		let em = match entry {
+			.Obj(m) => m
+			_ => continue
+		}
+		let h = match JsonGetStr(em, "hash") {
+			.Some(s) => s
+			.None => continue
+		}
+		let outRel = match JsonGetStr(em, "outRel") {
+			.Some(s) => s
+			.None => continue
+		}
+		let title = match JsonGetStr(em, "title") {
+			.Some(s) => s
+			.None => ""
+		}
+		let slug = match JsonGetStr(em, "slug") {
+			.Some(s) => s
+			.None => ""
+		}
+		let date = match JsonGetStr(em, "date") {
+			.Some(s) => s
+			.None => ""
+		}
+		let summary = match JsonGetStr(em, "summary") {
+			.Some(s) => s
+			.None => ""
+		}
+		let tags = JsonGetStrList(em, "tags")
+		cache.pages.Set(k, CachedPage{
+			hash: h
+			outRel: outRel
+			title: title
+			slug: slug
+			date: date
+			summary: summary
+			tags: tags
+		})
+	}
+}
+
+fun LoadCache(outDir: String, maxBytes: I64) -> BuildCache {
+	let exists = match SafeFileExists(outDir, CACHE_FILE_NAME) {
+		.Ok(b) => b
+		.Err(_) => return EmptyCache()
+	}
+	if !exists {
+		return EmptyCache()
+	}
+	let raw = match ReadFileBytesSafe(outDir, CACHE_FILE_NAME, maxBytes) {
+		.Ok(bs) => String.FromBytes(bs.AsSlice())
+		.Err(_) => return EmptyCache()
+	}
+	let parsed = match json.ParseWith(raw, json.ParseConfig{ allowDuplicateKeys: false; maxDepth: 16 }) {
+		.Ok(v) => v
+		.Err(_) => return EmptyCache()
+	}
+	let root = match parsed {
+		.Obj(m) => m
+		_ => return EmptyCache()
+	}
+	var cache = EmptyCache()
+	cache.loaded = true
+	LoadCachedPages(root, var cache)
+	if let .Some(.Obj(fm)) = root.Get("files") {
+		for k, entry in fm {
+			if let .Str(s) = entry {
+				cache.files.Set(k, s)
+			}
+		}
+	}
+	cache
+}
+
+fun WriteIfChanged(
+	outDir: String,
+	relPath: String,
+	data: Slice[U8],
+	prevCache: BuildCache,
+	var nextCache: BuildCache,
+	cacheKey: String,
+) -> Bool ! SsgError {
+	let digest = hash.Sha256Hex(data)
+	let unchanged = match prevCache.files.Get(cacheKey) {
+		.Some(oldHash) => {
+			if oldHash == digest {
+				try SafeFileExists(outDir, relPath)
+			} else {
+				false
+			}
+		}
+		.None => false
+	}
+	nextCache.files.Set(cacheKey, digest)
+	if unchanged {
+		return .Ok(false)
+	}
+	try WriteFileAtomicSafe(outDir, relPath, data)
+	.Ok(true)
+}

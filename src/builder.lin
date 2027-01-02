@@ -2,571 +2,87 @@
 
 import grove.limits as glim
 import grove.tmpl
-import markdown
 import std.fs
 import std.hash
-import std.json
-import std.strings
 
-const CACHE_FILE_NAME: String = ".ssg-cache.json"
-
-struct CachedPage {
-	hash: String
-	outRel: String
-	title: String
-	slug: String
-	date: String
-	summary: String
-	tags: List[String]
-}
-
-struct BuildCache {
-	loaded: Bool
-	pages: Map[String, CachedPage]
-	files: Map[String, String]
-}
-
-struct BuiltPageRecord {
-	meta: PageMeta
-	outRel: String
-	urlPath: String
-}
-
-fun EmptyCache() -> BuildCache {
-	let pages: Map[String, CachedPage] = [:]
-	let files: Map[String, String] = [:]
-	BuildCache{ loaded: false; pages: pages; files: files }
-}
-
-@Inline
-@NoGC
-fun FirstJsonEscapeByte(bs: Slice[U8]) -> I64 {
-	let n = bs.Len()
-	var i: I64 = 0
-	for i < n {
-		let b = bs[i]
-		if b == b'"' || b == b'\\' || b < 32u8 {
-			return i
-		}
-		i += 1
-	}
-	-1
-}
-
-fun AppendJsonString(sb: StringBuilder, s: String) {
-	sb.AppendByte(b'"')
-	let bs = s.Bytes()
-	let first = FirstJsonEscapeByte(bs)
-	if first < 0 {
-		sb.Append(s)
-		sb.AppendByte(b'"')
-		return
-	}
-	let n = bs.Len()
-	var segStart: I64 = 0
-	var i = first
-	for i < n {
-		let b = bs[i]
-		if b == b'"' || b == b'\\' || b < 32u8 {
-			if i > segStart {
-				sb.Append(s.Slice(segStart, i))
-			}
-			if b == b'"' {
-				sb.Append(#"\""#)
-			} else if b == b'\\' {
-				sb.Append(#"\\"#)
-			} else if b == b'\n' {
-				sb.Append("\\n")
-			} else if b == b'\r' {
-				sb.Append("\\r")
-			} else if b == b'\t' {
-				sb.Append("\\t")
-			}
-			segStart = i + 1
-		}
-		i += 1
-	}
-	if segStart < n {
-		sb.Append(s.Slice(segStart, n))
-	}
-	sb.AppendByte(b'"')
-}
-
-fun SerializeCache(cache: BuildCache) -> String {
-	let sb = StringBuilder.WithCapacity(cache.pages.Len() * 220 + cache.files.Len() * 100 + 64)
-	sb.Append(#"{"version":1,"pages":{"#)
-	let pageKeys = cache.pages.Keys()
-	pageKeys.Sort()
-	var pi: I64 = 0
-	for pi < pageKeys.Len() {
-		let k = pageKeys[pi]
-		if let .Some(p) = cache.pages.Get(k) {
-			if pi > 0 {
-				sb.AppendByte(b',')
-			}
-			AppendJsonString(sb, k)
-			sb.Append(#":{"hash":"#)
-			AppendJsonString(sb, p.hash)
-			sb.Append(#","outRel":"#)
-			AppendJsonString(sb, p.outRel)
-			sb.Append(#","title":"#)
-			AppendJsonString(sb, p.title)
-			sb.Append(#","slug":"#)
-			AppendJsonString(sb, p.slug)
-			sb.Append(#","date":"#)
-			AppendJsonString(sb, p.date)
-			sb.Append(#","summary":"#)
-			AppendJsonString(sb, p.summary)
-			sb.Append(#","tags":["#)
-			var ti: I64 = 0
-			for ti < p.tags.Len() {
-				if ti > 0 {
-					sb.AppendByte(b',')
-				}
-				AppendJsonString(sb, p.tags[ti])
-				ti += 1
-			}
-			sb.Append("]}")
-		}
-		pi += 1
-	}
-	sb.Append(#"},"files":{"#)
-	let fileKeys = cache.files.Keys()
-	fileKeys.Sort()
-	var fi: I64 = 0
-	for fi < fileKeys.Len() {
-		let k = fileKeys[fi]
-		if let .Some(h) = cache.files.Get(k) {
-			if fi > 0 {
-				sb.AppendByte(b',')
-			}
-			AppendJsonString(sb, k)
-			sb.AppendByte(b':')
-			AppendJsonString(sb, h)
-		}
-		fi += 1
-	}
-	sb.Append("}}\n")
-	sb.Build()
-}
-
-fun JsonGetStr(obj: Map[String, json.Value], key: String) -> ?String {
-	match obj.Get(key) {
-		.Some(v) => match v {
-			.Str(s) => .Some(s)
-			_ => .None
-		}
-		.None => .None
-	}
-}
-
-fun JsonGetStrList(obj: Map[String, json.Value], key: String) -> List[String] {
-	let out: List[String] = []
-	match obj.Get(key) {
-		.Some(v) => match v {
-			.Arr(xs) => {
-				for x in xs {
-					match x {
-						.Str(s) => out.Push(s)
-						_ => .()
-					}
-				}
-			}
-			_ => .()
-		}
-		.None => .()
-	}
-	out
-}
-
-fun LoadCache(outDir: String, maxBytes: I64) -> BuildCache {
-	let exists = match SafeFileExists(outDir, CACHE_FILE_NAME) {
-		.Ok(b) => b
-		.Err(_) => return EmptyCache()
-	}
-	if !exists {
-		return EmptyCache()
-	}
-	let raw = match ReadFileBytesSafe(outDir, CACHE_FILE_NAME, maxBytes) {
-		.Ok(bs) => String.FromBytes(bs.AsSlice())
-		.Err(_) => return EmptyCache()
-	}
-	let parsed = match json.ParseWith(raw, json.ParseConfig{ allowDuplicateKeys: false; maxDepth: 16 }) {
-		.Ok(v) => v
-		.Err(_) => return EmptyCache()
-	}
-	let root = match parsed {
-		.Obj(m) => m
-		_ => return EmptyCache()
-	}
-	var cache = EmptyCache()
-	cache.loaded = true
-	match root.Get("pages") {
-		.Some(pv) => match pv {
-			.Obj(pm) => {
-				for k, entry in pm {
-					match entry {
-						.Obj(em) => {
-							let h = match JsonGetStr(em, "hash") {
-								.Some(s) => s
-								.None => continue
-							}
-							let outRel = match JsonGetStr(em, "outRel") {
-								.Some(s) => s
-								.None => continue
-							}
-							let title = match JsonGetStr(em, "title") {
-								.Some(s) => s
-								.None => ""
-							}
-							let slug = match JsonGetStr(em, "slug") {
-								.Some(s) => s
-								.None => ""
-							}
-							let date = match JsonGetStr(em, "date") {
-								.Some(s) => s
-								.None => ""
-							}
-							let summary = match JsonGetStr(em, "summary") {
-								.Some(s) => s
-								.None => ""
-							}
-							let tags = JsonGetStrList(em, "tags")
-							cache.pages.Set(k, CachedPage{
-								hash: h
-								outRel: outRel
-								title: title
-								slug: slug
-								date: date
-								summary: summary
-								tags: tags
-							})
-						}
-						_ => .()
-					}
-				}
-			}
-			_ => .()
-		}
-		.None => .()
-	}
-	match root.Get("files") {
-		.Some(fv) => match fv {
-			.Obj(fm) => {
-				for k, entry in fm {
-					match entry {
-						.Str(s) => cache.files.Set(k, s)
-						_ => .()
-					}
-				}
-			}
-			_ => .()
-		}
-		.None => .()
-	}
-	cache
-}
-
-@Inline
-@NoGC
-fun EndsWithMdCI(bs: Slice[U8]) -> Bool {
-	let n = bs.Len()
-	n >= 3 && bs[n - 3] == b'.' && (bs[n - 2] | 0x20u8) == b'm' && (bs[n - 1] | 0x20u8) == b'd'
-}
-
-@Inline
-@NoGC
-fun EndsWithMarkdownCI(bs: Slice[U8]) -> Bool {
-	let n = bs.Len()
-	n >= 9 && bs[n - 9] == b'.' && (bs[n - 8] | 0x20u8) == b'm' &&
-		(bs[n - 7] | 0x20u8) == b'a' && (bs[n - 6] | 0x20u8) == b'r' &&
-		(bs[n - 5] | 0x20u8) == b'k' && (bs[n - 4] | 0x20u8) == b'd' &&
-		(bs[n - 3] | 0x20u8) == b'o' && (bs[n - 2] | 0x20u8) == b'w' && (bs[n - 1] | 0x20u8) == b'n'
-}
-
-fun StripMdExt(rel: String) -> String {
-	let bs = rel.Bytes()
-	if EndsWithMarkdownCI(bs) {
-		return rel.Slice(0, bs.Len() - 9)
-	}
-	if EndsWithMdCI(bs) {
-		return rel.Slice(0, bs.Len() - 3)
-	}
-	rel
-}
-
-@Inline
-@NoGC
-fun IsMarkdownFile(rel: String) -> Bool {
-	let bs = rel.Bytes()
-	EndsWithMdCI(bs) || EndsWithMarkdownCI(bs)
-}
-
-fun DeriveSlug(relMd: String, fmSlug: String) -> String ! SsgError {
-	if TrimStr(fmSlug).Len() > 0 {
-		return ValidateSlug(fmSlug)
-	}
-	let stem = StripMdExt(relMd)
-	let parts = stem.Split("/")
-	let segs: List[String] = []
-	for p in parts {
-		let s = markdown.Slugify(p)
-		if s.Len() > 0 {
-			segs.Push(s)
-		} else {
-			let trimmed = TrimStr(p)
-			if trimmed.Len() > 0 {
-				segs.Push(trimmed)
+fun RenderCustomIndexHtml(
+	cfg: SiteConfig,
+	baseUrl: String,
+	records: List[BuiltPageRecord],
+	indexTmplLoaded: LoadedTemplate,
+	indexTmplOpt: ?tmpl.Template,
+	tmplLim: glim.Limits,
+) -> String ! SsgError {
+	let indexTmpl = match indexTmplOpt {
+		.Some(t) => t
+		.None => {
+			match tmpl.Template.CompileWith(indexTmplLoaded.src, tmplLim) {
+				.Ok(t) => t
+				.Err(e) => return .Err(SsgError.New(.InvalidConfig, "index template compile failed: " + e.ToString()))
 			}
 		}
 	}
-	if segs.Len() == 0 {
-		return .Ok("page")
-	}
-	ValidateSlug(String.Join(segs.AsSlice(), "/"))
-}
-
-fun SlugToOutputPath(slug: String) -> String {
-	if slug == "index" {
-		return "index.html"
-	}
-	slug + "/index.html"
-}
-
-fun SlugToUrlPath(slug: String) -> String {
-	if slug == "index" {
-		return "/"
-	}
-	"/" + slug + "/"
-}
-
-struct LoadedTemplate {
-	src: String
-	isCustom: Bool
-}
-
-fun TryLoadTemplate(srcDir: String, name: String, maxBytes: I64, fallback: String) -> LoadedTemplate ! SsgError {
-	let cand1 = "templates/" + name
-	if try SafeFileExists(srcDir, cand1) {
-		let bs = try ReadFileBytesSafe(srcDir, cand1, maxBytes)
-		return .Ok(LoadedTemplate{ src: String.FromBytes(bs.AsSlice()); isCustom: true })
-	}
-	let cand2 = "layouts/" + name
-	if try SafeFileExists(srcDir, cand2) {
-		let bs = try ReadFileBytesSafe(srcDir, cand2, maxBytes)
-		return .Ok(LoadedTemplate{ src: String.FromBytes(bs.AsSlice()); isCustom: true })
-	}
-	.Ok(LoadedTemplate{ src: fallback; isCustom: false })
-}
-
-fun ComparePageRecords(a: BuiltPageRecord, b: BuiltPageRecord) -> Bool {
-	// Returns true when `a` should appear before `b` (date desc, then slug asc).
-	if a.meta.date != b.meta.date {
-		if a.meta.date.Len() == 0 {
-			return false
+	let postVals = List[tmpl.Value].WithCapacity(records.Len())
+	for rec in records {
+		let obj: Map[String, tmpl.Value] = [:]
+		obj.Set("title", .Str(rec.meta.title))
+		obj.Set("slug", .Str(rec.meta.slug))
+		obj.Set("url", .Str(baseUrl + rec.urlPath))
+		obj.Set("date", .Str(rec.meta.date))
+		obj.Set("summary", .Str(rec.meta.summary))
+		let tgVals = List[tmpl.Value].WithCapacity(rec.meta.tags.Len())
+		for tg in rec.meta.tags {
+			tgVals.Push(.Str(tg))
 		}
-		if b.meta.date.Len() == 0 {
-			return true
-		}
-		return a.meta.date > b.meta.date
+		obj.Set("tags", .Arr(WrapTmplValues(tgVals)))
+		postVals.Push(tmpl.Value.FromMap(obj))
 	}
-	a.meta.slug < b.meta.slug
-}
-
-fun SortPageRecords(var pages: List[BuiltPageRecord]) {
-	var i: I64 = 1
-	for i < pages.Len() {
-		let cur = pages[i]
-		var j = i
-		for j > 0 && ComparePageRecords(cur, pages[j - 1]) {
-			pages[j] = pages[j - 1]
-			j -= 1
-		}
-		pages[j] = cur
-		i += 1
+	var idxCtx = tmpl.Context.New()
+	idxCtx.SetStr("site_title", cfg.title)
+	idxCtx.SetStr("site_description", cfg.description)
+	idxCtx.SetStr("base_url", baseUrl)
+	idxCtx.SetList("posts", postVals)
+	match indexTmpl.Render(idxCtx) {
+		.Ok(h) => .Ok(h)
+		.Err(e) => .Err(SsgError.New(.InvalidConfig, "index template render failed: " + e.ToString()))
 	}
 }
 
-fun WriteIfChanged(
-	outDir: String,
-	relPath: String,
-	data: Slice[U8],
+fun WriteFeedsAndSitemap(
+	cfg: SiteConfig,
+	baseUrl: String,
+	records: List[BuiltPageRecord],
 	prevCache: BuildCache,
 	var nextCache: BuildCache,
-	cacheKey: String,
 ) -> Bool ! SsgError {
-	let digest = hash.Sha256Hex(data)
-	let unchanged = match prevCache.files.Get(cacheKey) {
-		.Some(oldHash) => {
-			if oldHash == digest {
-				try SafeFileExists(outDir, relPath)
-			} else {
-				false
-			}
-		}
-		.None => false
-	}
-	nextCache.files.Set(cacheKey, digest)
-	if unchanged {
-		return .Ok(false)
-	}
-	try WriteFileAtomicSafe(outDir, relPath, data)
-	.Ok(true)
-}
-
-fun HasReservedDirPrefix(rel: String) -> Bool {
-	rel.StartsWith("templates/") || rel.StartsWith("layouts/") || rel.StartsWith("static/") || rel.StartsWith("assets/")
-}
-
-fun CopyAssetDir(
-	srcDir: String,
-	subDir: String,
-	outDir: String,
-	maxBytes: I64,
-	maxFiles: I64,
-	prevCache: BuildCache,
-	var nextCache: BuildCache,
-) -> I64 ! SsgError {
-	let assetRoot = JoinUnderRoot(srcDir, subDir)
-	if !(try CheckRootDir(assetRoot, false)) {
-		return .Ok(0)
-	}
-	var files: List[String] = []
-	try WalkSafeDir(assetRoot, "", var files, maxFiles, 0)
-	var copied: I64 = 0
-	for rel in files {
-		let norm = try NormalizeRelPath(rel)
-		let data = try ReadFileBytesSafe(assetRoot, norm, maxBytes)
-		let outRel = if subDir == "assets" {
-			"assets/" + norm
-		} else {
-			norm
-		}
-		let wrote = try WriteIfChanged(outDir, outRel, data.AsSlice(), prevCache, var nextCache, "asset:" + outRel)
-		if wrote {
-			copied += 1
+	let feedItems = List[FeedItem].WithCapacity(records.Len())
+	let sitemapPaths = List[String].WithCapacity(records.Len() + 1)
+	sitemapPaths.Push("/")
+	for rec in records {
+		feedItems.Push(FeedItem{
+			title: rec.meta.title
+			link: rec.urlPath
+			summary: rec.meta.summary
+			publishedRfc3339: NormalizeRfc3339(rec.meta.date)
+		})
+		if rec.urlPath != "/" {
+			sitemapPaths.Push(rec.urlPath)
 		}
 	}
-	.Ok(copied)
-}
-
-fun HtmlEscapeTo(sb: StringBuilder, s: String) {
-	let bs = s.Bytes()
-	let n = bs.Len()
-	var chunkStart: I64 = 0
-	var i: I64 = 0
-	for i < n {
-		let b = bs[i]
-		if b < 63u8 && (b == b'&' || b == b'<' || b == b'>' || b == b'"' || b == b'\'') {
-			if i > chunkStart {
-				sb.Append(s.Slice(chunkStart, i))
-			}
-			if b == b'&' {
-				sb.Append("&amp;")
-			} else if b == b'<' {
-				sb.Append("&lt;")
-			} else if b == b'>' {
-				sb.Append("&gt;")
-			} else if b == b'"' {
-				sb.Append("&quot;")
-			} else {
-				sb.Append("&#39;")
-			}
-			chunkStart = i + 1
-		}
-		i += 1
+	var changed = false
+	let rssXml = try RenderRss2(cfg, feedItems)
+	if try WriteIfChanged(cfg.outDir, "rss.xml", rssXml.Bytes(), prevCache, var nextCache, "file:rss.xml") {
+		changed = true
 	}
-	if chunkStart == 0 {
-		sb.Append(s)
-	} else if chunkStart < n {
-		sb.Append(s.Slice(chunkStart, n))
+	let atomXml = try RenderAtom(cfg, feedItems)
+	if try WriteIfChanged(cfg.outDir, "atom.xml", atomXml.Bytes(), prevCache, var nextCache, "file:atom.xml") {
+		changed = true
 	}
-}
-
-fun RenderDefaultIndexHtml(cfg: SiteConfig, baseUrl: String, records: List[BuiltPageRecord]) -> String {
-	let sb = StringBuilder.WithCapacity(1024 + records.Len() * 240)
-	sb.Append("""
-		<!DOCTYPE html>
-		<html lang="en">
-		<head>
-		  <meta charset="utf-8">
-		  <meta name="viewport" content="width=device-width,initial-scale=1">
-		  <title>
-		""")
-	HtmlEscapeTo(sb, cfg.title)
-	sb.Append(#"</title>\#n  <link rel="stylesheet" href=""#)
-	HtmlEscapeTo(sb, baseUrl)
-	sb.Append(#"/assets/style.css">\#n  <link rel="alternate" type="application/rss+xml" title=""#)
-	HtmlEscapeTo(sb, cfg.title)
-	sb.Append(#" RSS" href=""#)
-	HtmlEscapeTo(sb, baseUrl)
-	sb.Append(#"/rss.xml">\#n  <link rel="alternate" type="application/atom+xml" title=""#)
-	HtmlEscapeTo(sb, cfg.title)
-	sb.Append(#" Atom" href=""#)
-	HtmlEscapeTo(sb, baseUrl)
-	sb.Append("""
-		/atom.xml">
-		</head>
-		<body>
-		  <div class="ssg-shell">
-		    <header class="ssg-header">
-		      <a class="ssg-brand" href="
-		""")
-	HtmlEscapeTo(sb, baseUrl)
-	sb.Append("/\">")
-	HtmlEscapeTo(sb, cfg.title)
-	sb.Append(#"</a>\#n      <nav class="ssg-nav">\#n        <a href=""#)
-	HtmlEscapeTo(sb, baseUrl)
-	sb.Append(#"/rss.xml">RSS</a>\#n        <a href=""#)
-	HtmlEscapeTo(sb, baseUrl)
-	sb.Append(#"/atom.xml">Atom</a>\#n        <a href=""#)
-	HtmlEscapeTo(sb, baseUrl)
-	sb.Append(#"/sitemap.xml">Sitemap</a>\#n      </nav>\#n    </header>\#n    <main class="ssg-list">\#n      "#)
-	if records.Len() == 0 {
-		sb.Append(#"\#n      <div class="ssg-card"><p class="ssg-summary">No pages yet.</p></div>\#n      "#)
-	} else {
-		var i: I64 = 0
-		for i < records.Len() {
-			let rec = records[i]
-			sb.Append("""
-
-				      <article class="ssg-card">
-				        <a class="ssg-post-link" href="
-				""")
-			HtmlEscapeTo(sb, baseUrl)
-			HtmlEscapeTo(sb, rec.urlPath)
-			sb.Append("\">")
-			HtmlEscapeTo(sb, rec.meta.title)
-			sb.Append("</a>\n        ")
-			if rec.meta.date.Len() > 0 {
-				sb.Append(#"<div class="ssg-meta"><span>"#)
-				HtmlEscapeTo(sb, rec.meta.date)
-				sb.Append("</span>")
-				var ti: I64 = 0
-				for ti < rec.meta.tags.Len() {
-					sb.Append(#"<span class="ssg-tag">"#)
-					HtmlEscapeTo(sb, rec.meta.tags[ti])
-					sb.Append("</span>")
-					ti += 1
-				}
-				sb.Append("</div>")
-			}
-			sb.Append("\n        ")
-			if rec.meta.summary.Len() > 0 {
-				sb.Append(#"<p class="ssg-summary">"#)
-				HtmlEscapeTo(sb, rec.meta.summary)
-				sb.Append("</p>")
-			}
-			sb.Append("\n      </article>\n      ")
-			i += 1
-		}
+	let sitemapXml = try RenderSitemap(baseUrl, sitemapPaths)
+	if try WriteIfChanged(cfg.outDir, "sitemap.xml", sitemapXml.Bytes(), prevCache, var nextCache, "file:sitemap.xml") {
+		changed = true
 	}
-	sb.Append(#"\#n    </main>\#n    <footer class="ssg-footer">\#n      <span>"#)
-	HtmlEscapeTo(sb, cfg.description)
-	sb.Append("</span>\n      <span>")
-	HtmlEscapeTo(sb, cfg.title)
-	sb.Append("</span>\n    </footer>\n  </div>\n</body>\n</html>")
-	sb.Build()
+	.Ok(changed)
 }
 
 /// Builds a static site from `cfg.srcDir` into `cfg.outDir` with incremental hashing,
@@ -612,6 +128,7 @@ pub fun BuildSite(cfg: SiteConfig) -> BuildReport ! SsgError {
 
 	let cfgHash = hash.Sha256Hex((baseUrl + "\n" + cfg.title + "\n" + cfg.description).Bytes())
 	let pageTmplHash = hash.Sha256Hex(pageTmplLoaded.src.Bytes())
+	let pageHashSuffix = "\n" + pageTmplHash + "\n" + cfgHash
 	let prevCache = LoadCache(cfg.outDir, maxPageBytes)
 	var nextCache = EmptyCache()
 
@@ -647,31 +164,25 @@ pub fun BuildSite(cfg: SiteConfig) -> BuildReport ! SsgError {
 	for relMd in mdFiles {
 		let rawBytes = try ReadFileBytesSafe(mdRoot, relMd, maxPageBytes)
 		let rawHash = hash.Sha256Hex(rawBytes.AsSlice())
-		let combinedHash = hash.Sha256Hex((rawHash + "\n" + pageTmplHash + "\n" + cfgHash).Bytes())
-		let cachedOpt = prevCache.pages.Get(relMd)
+		let combinedHash = hash.Sha256Hex((rawHash + pageHashSuffix).Bytes())
 		var skipped = false
-		match cachedOpt {
-			.Some(cp) => {
-				if cp.hash == combinedHash {
-					if try SafeFileExists(cfg.outDir, cp.outRel) {
-						let meta = PageMeta{
-							title: cp.title
-							slug: cp.slug
-							date: cp.date
-							summary: cp.summary
-							tags: cp.tags
-						}
-						if cp.outRel == "index.html" {
-							hasIndexPage = true
-						}
-						nextCache.pages.Set(relMd, cp)
-						records.Push(BuiltPageRecord{ meta: meta; outRel: cp.outRel; urlPath: SlugToUrlPath(cp.slug) })
-						pagesSkipped += 1
-						skipped = true
-					}
+		if let .Some(cp) = prevCache.pages.Get(relMd) {
+			if cp.hash == combinedHash && try SafeFileExists(cfg.outDir, cp.outRel) {
+				let meta = PageMeta{
+					title: cp.title
+					slug: cp.slug
+					date: cp.date
+					summary: cp.summary
+					tags: cp.tags
 				}
+				if cp.outRel == "index.html" {
+					hasIndexPage = true
+				}
+				nextCache.pages.Set(relMd, cp)
+				records.Push(BuiltPageRecord{ meta: meta; outRel: cp.outRel; urlPath: SlugToUrlPath(cp.slug) })
+				pagesSkipped += 1
+				skipped = true
 			}
-			.None => .()
 		}
 		if skipped {
 			continue
@@ -772,70 +283,14 @@ pub fun BuildSite(cfg: SiteConfig) -> BuildReport ! SsgError {
 		let idxHtml = if !indexTmplLoaded.isCustom {
 			RenderDefaultIndexHtml(cfg, baseUrl, records)
 		} else {
-			let indexTmpl = match indexTmplOpt {
-				.Some(t) => t
-				.None => {
-					match tmpl.Template.CompileWith(indexTmplLoaded.src, tmplLim) {
-						.Ok(t) => t
-						.Err(e) => return .Err(SsgError.New(.InvalidConfig, "index template compile failed: " + e.ToString()))
-					}
-				}
-			}
-			let postVals = List[tmpl.Value].WithCapacity(records.Len())
-			for rec in records {
-				let obj: Map[String, tmpl.Value] = [:]
-				obj.Set("title", .Str(rec.meta.title))
-				obj.Set("slug", .Str(rec.meta.slug))
-				obj.Set("url", .Str(baseUrl + rec.urlPath))
-				obj.Set("date", .Str(rec.meta.date))
-				obj.Set("summary", .Str(rec.meta.summary))
-				let tgVals = List[tmpl.Value].WithCapacity(rec.meta.tags.Len())
-				for tg in rec.meta.tags {
-					tgVals.Push(.Str(tg))
-				}
-				obj.Set("tags", .Arr(WrapTmplValues(tgVals)))
-				postVals.Push(tmpl.Value.FromMap(obj))
-			}
-			var idxCtx = tmpl.Context.New()
-			idxCtx.SetStr("site_title", cfg.title)
-			idxCtx.SetStr("site_description", cfg.description)
-			idxCtx.SetStr("base_url", baseUrl)
-			idxCtx.SetList("posts", postVals)
-			match indexTmpl.Render(idxCtx) {
-				.Ok(h) => h
-				.Err(e) => return .Err(SsgError.New(.InvalidConfig, "index template render failed: " + e.ToString()))
-			}
+			try RenderCustomIndexHtml(cfg, baseUrl, records, indexTmplLoaded, indexTmplOpt, tmplLim)
 		}
 		if try WriteIfChanged(cfg.outDir, "index.html", idxHtml.Bytes(), prevCache, var nextCache, "file:index.html") {
 			anyFileChanged = true
 		}
 	}
 
-	// Generate RSS 2.0, Atom 1.0, and Sitemap 0.9.
-	let feedItems = List[FeedItem].WithCapacity(records.Len())
-	let sitemapPaths = List[String].WithCapacity(records.Len() + 1)
-	sitemapPaths.Push("/")
-	for rec in records {
-		feedItems.Push(FeedItem{
-			title: rec.meta.title
-			link: rec.urlPath
-			summary: rec.meta.summary
-			publishedRfc3339: NormalizeRfc3339(rec.meta.date)
-		})
-		if rec.urlPath != "/" {
-			sitemapPaths.Push(rec.urlPath)
-		}
-	}
-	let rssXml = try RenderRss2(cfg, feedItems)
-	if try WriteIfChanged(cfg.outDir, "rss.xml", rssXml.Bytes(), prevCache, var nextCache, "file:rss.xml") {
-		anyFileChanged = true
-	}
-	let atomXml = try RenderAtom(cfg, feedItems)
-	if try WriteIfChanged(cfg.outDir, "atom.xml", atomXml.Bytes(), prevCache, var nextCache, "file:atom.xml") {
-		anyFileChanged = true
-	}
-	let sitemapXml = try RenderSitemap(baseUrl, sitemapPaths)
-	if try WriteIfChanged(cfg.outDir, "sitemap.xml", sitemapXml.Bytes(), prevCache, var nextCache, "file:sitemap.xml") {
+	if try WriteFeedsAndSitemap(cfg, baseUrl, records, prevCache, var nextCache) {
 		anyFileChanged = true
 	}
 
@@ -853,12 +308,4 @@ pub fun BuildSite(cfg: SiteConfig) -> BuildReport ! SsgError {
 		pagesSkipped: pagesSkipped
 		assetsCopied: assetsCopied
 	})
-}
-
-fun WrapTmplValues(vals: List[tmpl.Value]) -> List[^tmpl.Value] {
-	let out = List[^tmpl.Value].WithCapacity(vals.Len())
-	for v in vals {
-		out.Push(box v)
-	}
-	out
 }

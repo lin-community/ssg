@@ -8,10 +8,10 @@ Pure-Lin static site generator (`>=0.22.0`) with TOML/YAML frontmatter, Markdown
 
 ```toml
 [dependencies]
-"lin-community/ssg" = ">=0.1.5"
+"lin-community/ssg" = ">=0.1.7"
 ```
 
-Requires Lin `>=0.22.0-rc.1`. `0.1.5` aligns dependencies (`markdown 0.1.8`, `highlight 0.2.2`, `grove 0.8.2`) and adds zero-copy frontmatter slicing, single-pass feed link validation/XML escaping, canonical relative-path fast paths, and direct default index rendering.
+Requires Lin `>=0.22.0`. `0.1.7` aligns dependencies (`grove 0.9.0`, `highlight 0.2.4`, `markdown 0.1.10`), splits the incremental builder into cohesive modules (`src/cache.lin`, `src/builder_helpers.lin`, `src/builder.lin`), and reduces steady-state build allocations.
 
 ## Features
 
@@ -57,14 +57,14 @@ fun Main() {
 
 ## Performance Baselines
 
-Verified on `Lin 0.22.0-rc.1` (`aarch64-macos`, `lin bench --opt speed --samples 5 --time 200ms .`):
+Verified on `Lin 0.22.0` (`aarch64-macos`, `lin bench --opt speed --time 100ms --samples 3 .`):
 
-| Benchmark | `0.1.4` Baseline | `0.1.5` Optimized | Speedup | Memory / Allocs (`0.1.4` -> `0.1.5`) |
+| Benchmark | `0.1.6` Pre-Opt | `0.1.7` Optimized | Delta | Memory / Allocs |
 | :--- | :---: | :---: | :---: | :---: |
-| `BenchParseFrontmatter` | `7.0 us` (`24.1 MB/s`) | `1.6 us` (`109.0 MB/s`) | **4.38×** | `1.5 KB / 50a` -> `136 B / 2a` |
-| `BenchRenderRss100` | `77.8 us` | `40.1 us` | **1.94×** | `71.1 KB / 4a` -> `39.5 KB / 3a` |
-| `BenchRenderSitemap500` | `128.9 us` | `34.7 us` | **3.71×** | `94.4 KB / 4a` -> `35.9 KB / 3a` |
-| `BenchBuildSmallSite` | `634.4 us` | `251.8 us` | **2.52×** | `251.8 KB / 1,247a` -> `125.2 KB / 275a` |
+| `BenchParseFrontmatter` | `1.9 us` | `1.6 us` (`105.4 MB/s`) | **-16.0%** | `136 B / 3a` |
+| `BenchRenderRss100` | `49.8 us` | `46.3 us` | **-7.1%** | `39.5 KB / 3a` |
+| `BenchRenderSitemap500` | `47.1 us` | `42.5 us` | **-9.7%** | `35.9 KB / 3a` |
+| `BenchBuildSmallSite` | `308.4 us` | `271.3 us` | **-12.0%** | `123.7 KB / 264a` |
 
 ## Known Limitations
 
